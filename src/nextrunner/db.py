@@ -1,5 +1,4 @@
 """The board file: schema, connection, and the few helpers everything shares."""
-import shutil
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -35,6 +34,9 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 EVENTS_INDEX = "CREATE INDEX IF NOT EXISTS events_task ON events(task_id, at)"  # board_view asks for the last event of every task
 
+# The REFERENCES on events.task_id is documentation only: PRAGMA foreign_keys
+# is left off (SQLite's default), which is also what lets widen_status drop
+# and rebuild tasks while the events rows keep pointing at it by name.
 SCHEMA = TASKS_TABLE + """
 CREATE TABLE IF NOT EXISTS events (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,47 +73,83 @@ def connect(path=None):
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tasks'").fetchone():
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     else:
-        cols = {col["name"] for col in conn.execute("PRAGMA table_info(tasks)")}
-        if "edit" not in cols:
-            conn.execute("ALTER TABLE tasks ADD COLUMN edit INTEGER NOT NULL DEFAULT 0")  # board made before --edit
-        if "claim_token" not in cols:
-            conn.execute("ALTER TABLE tasks ADD COLUMN claim_token TEXT")  # board made before claim tokens
-        if "commit_changes" not in cols:
-            conn.execute("ALTER TABLE tasks ADD COLUMN commit_changes INTEGER NOT NULL DEFAULT 0")  # before --commit
-        if "follows" not in cols:
-            conn.execute("ALTER TABLE tasks ADD COLUMN follows TEXT")  # board made before --follow
-        if "held" not in cols:
-            conn.execute("ALTER TABLE tasks ADD COLUMN held INTEGER NOT NULL DEFAULT 0")  # board made before --hold
-        if "fanout" not in cols:
-            conn.execute("ALTER TABLE tasks ADD COLUMN fanout TEXT")  # board made before fan-out
-        if "'cancelled'" not in conn.execute("SELECT sql FROM sqlite_master WHERE name = 'tasks'").fetchone()["sql"]:
-            widen_status(conn, path)  # board made before `cancel`: the CHECK on status must be rebuilt
+        migrate(conn, path)
     conn.execute(EVENTS_INDEX)  # also on boards made before the index; IF NOT EXISTS makes it a no-op once built
     conn.execute("PRAGMA synchronous = NORMAL")
     return conn
 
 
+def migrate(conn, path):
+    """Bring an old board up to the current schema, one numbered step at a time.
+
+    Steps already done are skipped, not stopped at: a board stamped partway
+    through the list still gets every later step, even ones added after it
+    was last opened.
+
+    Each step runs inside its own BEGIN IMMEDIATE and reads the version again
+    once it holds the write lock, so two processes opening an old board at
+    once take turns: the one that waited sees the step is done and skips it.
+    """
+    for version, step in enumerate(MIGRATIONS, start=1):
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= version:
+            continue
+        with tx(conn):
+            if conn.execute("PRAGMA user_version").fetchone()[0] < version:
+                step(conn, path)
+                conn.execute(f"PRAGMA user_version = {version}")
+
+
 def widen_status(conn, path):
     """Rebuild the tasks table so status may be 'cancelled'. SQLite cannot change a CHECK in place.
 
-    A copy of the board file is kept next to it first. Rows, columns, IDs and
-    the events table are untouched; events keep pointing at `tasks` by name.
+    Runs inside the migration's transaction. A copy of the board is kept next
+    to it first, made through SQLite itself so rows that are still only in
+    the WAL file are included. Rows, columns, IDs and the events table are
+    untouched; events keep pointing at `tasks` by name.
     """
+    if "'cancelled'" in conn.execute("SELECT sql FROM sqlite_master WHERE name = 'tasks'").fetchone()["sql"]:
+        return
     backup = path.with_name(path.name + ".before-cancel")
     if not backup.exists():
-        shutil.copy2(path, backup)
+        # A separate reader copies the committed board, WAL contents included:
+        # conn itself is inside the migration's write transaction, and a copy
+        # of the file alone could miss rows that are still only in the WAL.
+        src = sqlite3.connect(path)
+        dest = sqlite3.connect(backup)
+        try:
+            src.backup(dest)
+        finally:
+            dest.close()
+            src.close()
+        paths.private_file(backup)
     cols = ", ".join(col["name"] for col in conn.execute("PRAGMA table_info(tasks)"))
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        conn.execute(TASKS_TABLE.replace("IF NOT EXISTS tasks", "tasks_new"))
-        conn.execute(f"INSERT INTO tasks_new ({cols}) SELECT {cols} FROM tasks")
-        conn.execute("DROP TABLE tasks")
-        conn.execute("ALTER TABLE tasks_new RENAME TO tasks")
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
+    conn.execute(TASKS_TABLE.replace("IF NOT EXISTS tasks", "tasks_new"))
+    conn.execute(f"INSERT INTO tasks_new ({cols}) SELECT {cols} FROM tasks")
+    conn.execute("DROP TABLE tasks")
+    conn.execute("ALTER TABLE tasks_new RENAME TO tasks")
+
+
+def _add_column(conn, name, decl):
+    """Add a column unless it is already there: a board made before versions were kept may already have it."""
+    if name not in {col["name"] for col in conn.execute("PRAGMA table_info(tasks)")}:
+        conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {decl}")
+
+
+# One step per schema change, in the order they were made. The board keeps
+# how far it got in PRAGMA user_version; a board made before versions were
+# kept starts at 0 even when fully built, so each step checks its own change.
+MIGRATIONS = [
+    lambda conn, path: _add_column(conn, "edit", "INTEGER NOT NULL DEFAULT 0"),  # board made before --edit
+    lambda conn, path: _add_column(conn, "claim_token", "TEXT"),  # board made before claim tokens
+    lambda conn, path: _add_column(conn, "commit_changes", "INTEGER NOT NULL DEFAULT 0"),  # before --commit
+    lambda conn, path: _add_column(conn, "follows", "TEXT"),  # board made before --follow
+    lambda conn, path: _add_column(conn, "held", "INTEGER NOT NULL DEFAULT 0"),  # board made before --hold
+    lambda conn, path: _add_column(conn, "fanout", "TEXT"),  # board made before fan-out
+    widen_status,  # board made before `cancel`: the CHECK on status must be rebuilt
+]
+SCHEMA_VERSION = len(MIGRATIONS)
 
 
 @contextmanager
