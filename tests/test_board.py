@@ -1044,8 +1044,8 @@ class FanOutTest(Base):
         self.assertIn("one --to", self.refused("add", "x", "--follow", first, "--to", "alpha", "--to", "beta"))
 
     def test_edit_needs_a_folder(self):
-        self.assertIn("need --cwd", self.refused("add", "x", "--edit"))
-        self.assertIn("need --cwd", self.refused("add", "x", "--commit"))
+        self.assertIn("needs a folder", self.refused("add", "x", "--edit"))
+        self.assertIn("needs a folder", self.refused("add", "x", "--commit"))
         first = board.add(self.conn, "first", to="alpha", cwd=self.tmp.name)
         self.cli("add", "x", "--edit", "--follow", first)  # a follow-up inherits the folder
         self.assertIn("needs a folder", forms.add_from_answers(self.conn, {"title": "x", "level": "e"})[1])
@@ -1508,6 +1508,91 @@ class RootsTest(Base):
         self.dispatch({"alpha": self.EDITOR})  # agents given by hand: no roots
         self.assertEqual(self.status(t), "done")
         self.assertIsNone(agents.outside_roots(str(self.outside), []))
+
+    def test_add_form_refuses_an_edit_task_outside_the_roots(self):
+        task_id, message = forms.add_from_answers(self.conn, {"title": "x", "level": "e", "cwd": str(self.outside)})
+        self.assertIsNone(task_id)
+        self.assertIn("outside $roots", message)
+        task_id, _ = forms.add_from_answers(self.conn, {"title": "fine", "level": "e", "cwd": str(self.inside)})
+        self.assertEqual(db.get(self.conn, task_id)["edit"], 1)
+        task_id, _ = forms.add_from_answers(self.conn, {"title": "reading is fine anywhere", "cwd": str(self.outside)})
+        self.assertIsNotNone(task_id)
+
+    def test_add_form_cancels_on_a_bad_agents_file_instead_of_closing_the_ui(self):
+        agents_file = Path(self.tmp.name) / "agents.json"
+        agents_file.write_text('{"$roots": "not a list"}')
+        task_id, message = forms.add_from_answers(self.conn, {"title": "x"})
+        self.assertIsNone(task_id)
+        self.assertTrue(message.startswith("cancelled: "))
+        self.assertIn("$roots must be a list of folders", message)
+        agents_file.write_text("{not json")
+        task_id, message = forms.add_from_answers(self.conn, {"title": "x"})
+        self.assertIsNone(task_id)
+        self.assertTrue(message.startswith("cancelled: "))
+
+    def test_follow_inherits_the_folder_for_the_roots_check(self):
+        earlier = board.add(self.conn, "earlier", cwd=str(self.outside))
+        self.assertIn("outside $roots", self.refused("add", "x", "--edit", "--follow", earlier))
+
+    def test_a_tilde_folder_inside_the_roots_is_stored_expanded(self):
+        with mock.patch.dict(os.environ, {"HOME": self.tmp.name, "USERPROFILE": self.tmp.name}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["add", "tilde", "--edit", "--cwd", "~/code/app"])
+        self.assertEqual(db.get(self.conn, out.getvalue().strip())["cwd"], str(self.inside))
+
+
+class NewTaskRulesTest(Base):
+    """board.check_new_task: the rules both front ends share, and the folder stored expanded and absolute."""
+
+    def cli(self, *args):
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(list(args))
+        return out.getvalue().strip()
+
+    def refused(self, *args):
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            cli.main(list(args))
+        return str(stop.exception)
+
+    def test_strict_needs_an_agent_in_both_front_ends(self):
+        with self.assertRaises(ValueError):
+            board.check_new_task(self.conn, strict=True)
+        self.assertIn("strict needs an agent", self.refused("add", "x", "--strict"))
+        self.assertIn("strict needs an agent", forms.add_from_answers(self.conn, {"title": "x", "strict": "y"})[1])
+        first = board.add(self.conn, "first", to="alpha")
+        self.assertIsNone(board.check_new_task(self.conn, strict=True, follows=first))
+        self.assertTrue(self.cli("add", "x", "--strict", "--follow", first))
+
+    def test_edit_needs_a_folder_in_both_front_ends(self):
+        for kwargs in ({"edit": True}, {"commit": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                board.check_new_task(self.conn, **kwargs)
+        self.assertIn("needs a folder", self.refused("add", "x", "--edit"))
+        self.assertIn("needs a folder", forms.add_from_answers(self.conn, {"title": "x", "level": "c"})[1])
+        first = board.add(self.conn, "first", to="alpha", cwd=self.tmp.name)
+        self.assertEqual(board.check_new_task(self.conn, commit=True, follows=first), self.tmp.name)
+
+    def test_a_missing_follows_task_is_refused_by_the_shared_check(self):
+        with self.assertRaises(ValueError):
+            board.check_new_task(self.conn, follows="t_missing")
+        self.assertIn("no task t_missing", self.refused("add", "x", "--follow", "t_missing"))
+
+    def test_folder_is_stored_expanded_and_absolute(self):
+        proj = Path(self.tmp.name) / "proj"
+        proj.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": self.tmp.name, "USERPROFILE": self.tmp.name}):
+            t = self.cli("add", "tilde", "--cwd", "~/proj")
+            self.assertEqual(db.get(self.conn, t)["cwd"], str(proj))
+            t, _ = forms.add_from_answers(self.conn, {"title": "form", "level": "e", "cwd": "~/proj"})
+            self.assertEqual(db.get(self.conn, t)["cwd"], str(proj))
+        with mock.patch("os.getcwd", return_value=self.tmp.name):
+            t = self.cli("add", "relative", "--cwd", "proj")
+            self.assertEqual(db.get(self.conn, t)["cwd"], str(proj))
+            first = board.add(self.conn, "first", to="alpha", cwd="proj")
+            t = self.cli("add", "follow", "--follow", first)  # the inherited folder is made absolute too
+            self.assertEqual(db.get(self.conn, t)["cwd"], str(proj))
+        self.assertIsNone(board.check_new_task(self.conn))
 
 
 class ConfigFileTest(Base):

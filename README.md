@@ -175,7 +175,9 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   has a `{PLACEHOLDER}`, so a template is never sent half filled.
 - **Edit needs a folder.** `--edit` and `--commit` are refused without
   `--cwd` (or `--follow`, which inherits one): an agent that may change
-  files must be told where.
+  files must be told where. The folder is stored with `~` expanded and
+  made absolute, so a relative `--cwd` means the folder you typed it in,
+  not the one the dispatcher later runs in.
 - **Cancel.** `nextrunner cancel <id> [--reason TEXT]` takes a task off the board
   for good when it is ready (held or not), blocked, or its run died. A task
   someone is running is left alone: wait, or let its claim expire. Cancelled
@@ -441,9 +443,10 @@ A top-level `"$roots"` lists the folders an edit task may point at:
 }
 ```
 
-With it set, `nextrunner add --edit` or `--commit` with a `--cwd` outside
-every root is refused, and an edit task that reaches the board anyway is
-blocked by the dispatcher instead of run. Without it, any folder goes.
+With it set, an edit or commit task with a `--cwd` outside every root is
+refused by `nextrunner add` and the UI's add form alike, and an edit task
+that reaches the board anyway is blocked by the dispatcher instead of run.
+Without it, any folder goes.
 
 ## Sessions and follow-ups
 

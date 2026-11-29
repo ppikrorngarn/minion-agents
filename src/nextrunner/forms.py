@@ -1,7 +1,9 @@
 """Turning what someone typed into a new task. Used by the full-screen UI."""
 import os
 
-from .board import ME, add
+from . import paths
+from .config import load_config
+from .board import ME, add, check_new_task
 
 
 def add_from_answers(conn, answers, follows=None):
@@ -14,13 +16,14 @@ def add_from_answers(conn, answers, follows=None):
         return None, f"cancelled: level must be r, e or c, not {level!r}"
     to = answers.get("to", "").strip() or None
     strict = answers.get("strict", "").strip().lower().startswith("y")
-    if strict and not (to or follows):
-        return None, "cancelled: strict needs an agent"
-    cwd = os.path.expanduser(answers.get("cwd", "").strip()) or None
+    cwd = answers.get("cwd", "").strip() or None
+    try:
+        roots = load_config().roots if paths.agents_file().exists() else []  # no file yet: any folder goes
+        cwd = check_new_task(conn, to, strict, cwd, level in "ec", level == "c", follows, roots)
+    except ValueError as err:  # also ConfigError: a bad agents.json cancels the form, not the UI
+        return None, f"cancelled: {err}"
     if cwd and not os.path.isdir(cwd):
         return None, f"cancelled: no folder {cwd}"
-    if level in "ec" and not (cwd or follows):
-        return None, "cancelled: an edit task needs a folder"
     hold = answers.get("hold", "").strip().lower().startswith("y")
     task_id = add(conn, title, answers.get("body", "").strip(), to, strict, cwd, ME,
                   edit=level in "ec", commit=level == "c", follows=follows, hold=hold)
