@@ -6,9 +6,10 @@ import time
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
-from .agents import COOLDOWN_MIN, TRANSIENT_HITS, TRANSIENT_MIN, classify, limit_reason, load_agents, load_hooks, \
-    load_roots, outside_roots, pick_agent, rest_ends, set_down
+from .agents import COOLDOWN_MIN, TRANSIENT_HITS, TRANSIENT_MIN, classify, limit_reason, outside_roots, pick_agent, \
+    rest_ends, set_down
 from .board import claim, done, last_session, release
+from .config import load_config
 from .db import CLAIMABLE, board_dir, get, log, now, tx
 from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, run_agent, run_hook
 
@@ -182,11 +183,13 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
     So do `roots`, the folders an edit task may point at: an edit task
     outside every root is blocked instead of run.
     """
-    if hooks is None:
-        hooks = load_hooks() if agents is None else {}
-    if roots is None:
-        roots = load_roots() if agents is None else []
-    agents = agents or load_agents()
+    if agents is None:
+        cfg = load_config()  # one read of agents.json: agents, hooks and roots, checked before any run starts
+        agents = cfg.agents
+        hooks = cfg.hooks if hooks is None else hooks
+        roots = cfg.roots if roots is None else roots
+    hooks = hooks or {}
+    roots = roots or []
     free = conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} ORDER BY created_at, rowid", {"now": now()}).fetchall()
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         p = Pass(conn, agents, timeout, say, hooks, pool)

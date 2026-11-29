@@ -1,7 +1,5 @@
 """Who the dispatcher can start, which of them is resting, and who gets a task."""
-import json
 import re
-import sys
 from collections import Counter
 
 from . import paths
@@ -135,48 +133,6 @@ def outside_roots(folder, roots):
     if roots and not any(paths.inside(folder, root) for root in roots):
         return f"{folder} is outside {ROOTS} in agents.json ({', '.join(roots)})"
     return None
-
-
-def load_roots():
-    """The edit roots in agents.json, or [] when there are none or no file."""
-    path = paths.agents_file()
-    if not path.exists():
-        return []
-    try:
-        return roots_of(json.loads(path.read_text()))
-    except ValueError as err:
-        sys.exit(f"{path}: {err} (nextrunner doctor explains)")
-
-
-def load_hooks():
-    """The hooks in agents.json, or {} when there are none or no file."""
-    path = paths.agents_file()
-    if not path.exists():
-        return {}
-    try:
-        return hooks_of(json.loads(path.read_text()))
-    except ValueError as err:
-        sys.exit(f"{path}: {err} (nextrunner doctor explains)")
-
-
-def load_agents():
-    """Read how to start each agent. Key order is the failover order.
-
-    {"NAME": {"cmd": [...], "cmd_edit": [...], "reply": "stdout" | "file" | "json:<key>"}}
-    cmd runs read-only tasks. cmd_edit runs tasks added with --edit; leave it
-    out and the agent never gets one. {prompt}, {cwd}, {out} and {board} (the
-    folder holding the board file) are filled in. "file" reads the reply from
-    {out}; "json:<key>" parses stdout and fails the run if is_error is set.
-    A "$lists" entry holds named word lists; "@name" in a command stands for
-    that list's words, so a long set of flags is written once.
-    """
-    path = paths.agents_file()
-    if not path.exists():
-        sys.exit(f"no {path}: run `nextrunner init` to write one, then describe your agents")
-    try:
-        return expand(json.loads(path.read_text()))
-    except ValueError as err:
-        sys.exit(f"{path}: {err} (nextrunner doctor explains)")
 
 
 def set_down(conn, name, minutes, reason=""):

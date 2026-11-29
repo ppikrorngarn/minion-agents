@@ -352,7 +352,10 @@ The template runs only while you are logged in.
 
 ## agents.json
 
-Key order is the failover order.
+Key order is the failover order. `nextrunner dispatch`, the UI and `nextrunner doctor`
+check the file the same way, so a bad setting is refused with a message naming the
+problem instead of crashing a run; `doctor` also checks what depends on your machine
+(the programs on PATH, the folders that exist).
 
 ```json
 {
@@ -414,7 +417,8 @@ takes longer than the agent's `timeout`, or else `--timeout`, seconds.
 
 Optional keys:
 
-- `parallel`: how many tasks this agent may run at once (default 1).
+- `parallel`: how many tasks this agent may run at once (default 1); a whole
+  number of 1 or more.
 - `usage`: `{label: pattern}`; see "What a run printed".
 - `timeout`: seconds one run of this agent may take. It replaces
   `dispatch --timeout` for this agent, and the claim lasts a minute longer
