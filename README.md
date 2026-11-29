@@ -245,6 +245,8 @@ files that were clean before and changed during the run:
   what was already there.
 - Anything you had staged stays staged and out of the commit.
 - A failed run commits nothing. A folder outside a git repository is skipped.
+  If a git command fails or takes more than 30 seconds (a stale `index.lock`,
+  for example), the commit is skipped too, and the event says why.
 - It never pushes. Git hooks and `core.fsmonitor` are off for the
   dispatcher's own git commands, because the agent worked inside the
   repository and could have written them; they would run as you, outside the
