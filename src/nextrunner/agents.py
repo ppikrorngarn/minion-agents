@@ -152,6 +152,11 @@ def is_up(conn, name):
     return not row or row["down_until"] <= now()
 
 
+def agent_row(conn, name):
+    """The agent's rest record on the board (down_until, reason), or None when it has never rested."""
+    return conn.execute("SELECT * FROM agents WHERE name = ?", (name,)).fetchone()
+
+
 # ---- dispatcher -------------------------------------------------------------
 
 def command_for(spec, task):

@@ -29,6 +29,11 @@ def shown_status(task):
     return "expired" if expired else task["status"]
 
 
+def task_events(conn, task_id):
+    """Every event on a task, oldest first."""
+    return conn.execute("SELECT * FROM events WHERE task_id = ? ORDER BY id", (task_id,)).fetchall()
+
+
 def print_task(conn, task):
     print(f"{task['id']}  {task['title']}")
     print(f"  status:   {shown_status(task)}" + (f" (held by {task['claimed_by']})" if task["status"] == "running" else ""))
@@ -48,7 +53,7 @@ def print_task(conn, task):
     if task["result"] is not None:
         print(f"\nResult:\n{task['result']}")
     print("\nEvents:")
-    for e in conn.execute("SELECT * FROM events WHERE task_id = ? ORDER BY id", (task["id"],)):
+    for e in task_events(conn, task["id"]):
         text = "" if e["kind"] == "done" else e["text"]  # the result is printed above
         print(f"  {stamp(e['at'])}  {e['agent']:<14} {e['kind']:<9} {text}")
 
@@ -83,6 +88,19 @@ def row_cells(task, state, t):
 
 STATE_ORDER = ["STALE", "running", "expired", "ready", "held", "blocked", "done", "cancelled"]
 FINISHED = "('done', 'cancelled')"  # statuses that leave the open list
+
+
+def list_tasks(conn, show_all=False, since=None, until=None):
+    """The tasks `list` shows: open ones, or every task with show_all or a date range, oldest first."""
+    clauses, params = [], {}
+    if not (show_all or since or until):
+        clauses.append(f"status NOT IN {FINISHED}")
+    if since:
+        clauses.append("updated_at >= :since"); params["since"] = since
+    if until:
+        clauses.append("updated_at < :until"); params["until"] = until
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return conn.execute(f"SELECT * FROM tasks {where} ORDER BY created_at, rowid", params).fetchall()
 
 
 def board_view(conn, stale_min=15, show_all=False):
