@@ -1230,7 +1230,7 @@ class HoldTest(Base):
         self.assertEqual(view.shown_status(db.get(conn, t)), "ready")
 
     def test_add_form_can_hold(self):
-        t, _ = forms.add_from_answers(self.conn, {"title": "draft", "hold": "y"})
+        t, _ = forms.add_from_answers(self.conn, {"title": "draft", "hold": True})
         self.assertEqual(db.get(self.conn, t)["held"], 1)
         t, _ = forms.add_from_answers(self.conn, {"title": "draft"})
         self.assertEqual(db.get(self.conn, t)["held"], 0)
@@ -2200,12 +2200,12 @@ class UiHelpersTest(Base):
         self.assertEqual((task["edit"], task["commit_changes"], task["cwd"]), (1, 1, self.tmp.name))
         self.assertEqual(forms.add_from_answers(self.conn, {"title": ""}), (None, "cancelled: no title"))
         self.assertIn("level must be", forms.add_from_answers(self.conn, {"title": "x", "level": "z"})[1])
-        self.assertIn("strict needs", forms.add_from_answers(self.conn, {"title": "x", "strict": "y"})[1])
+        self.assertIn("strict needs", forms.add_from_answers(self.conn, {"title": "x", "strict": True})[1])
         self.assertIn("no folder", forms.add_from_answers(self.conn, {"title": "x", "cwd": "/no/such/dir"})[1])
 
     def test_follow_up_form_keeps_agent(self):
         first = board.add(self.conn, "first", to="alpha")
-        t, _ = forms.add_from_answers(self.conn, {"title": "next", "strict": "y"}, follows=first)
+        t, _ = forms.add_from_answers(self.conn, {"title": "next", "strict": True}, follows=first)
         task = db.get(self.conn, t)
         self.assertEqual((task["assignee"], task["strict"], task["follows"]), ("alpha", 1, first))
 
@@ -2217,6 +2217,16 @@ class UiHelpersTest(Base):
         status = view.agent_status(self.conn, {"alpha": {"parallel": 2}, "beta": {}}, rows)
         self.assertEqual([(a["name"], a["up"], a["running"], a["parallel"]) for a in status],
                          [("alpha", True, 1, 2), ("beta", False, 0, 1)])
+
+    def test_latest_events_limit_and_total(self):
+        t = board.add(self.conn, "noisy", to="alpha")
+        for i in range(5):
+            board.note(self.conn, t, "alpha", f"note {i}")
+        rows, total = view.latest_events(self.conn, t, limit=2)
+        self.assertEqual((len(rows), total), (2, 6))  # created + 5 notes
+        self.assertEqual([e["text"] for e in rows], ["note 4", "note 3"])  # newest first
+        rows, total = view.latest_events(self.conn, t)
+        self.assertEqual((len(rows), total), (6, 6))  # limit=None takes all
 
     def test_ui_refuses_without_a_terminal(self):
         with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), self.assertRaises(SystemExit):

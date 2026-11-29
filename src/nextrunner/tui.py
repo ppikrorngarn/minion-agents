@@ -26,7 +26,8 @@ from .config import ConfigError, load_config
 from .db import get
 from .dispatcher import self_command
 from .forms import add_from_answers
-from .view import CHIP_ORDER, agent_status, ago, board_view, event_text, holder_of, level_of, row_cells, stamp
+from .view import CHIP_ORDER, agent_status, ago, board_view, event_text, holder_of, latest_events, level_of, row_cells, \
+    stamp
 
 ICONS = {"running": "●", "STALE": "◐", "expired": "◌", "ready": "○", "held": "◇", "blocked": "✗", "done": "✓",
          "cancelled": "–"}
@@ -88,9 +89,9 @@ class AddScreen(ModalScreen):
         def value(name, default=""):
             found = self.query(f"#{name}")
             return found.first().value if found else default
-        self.dismiss({"title": value("title"), "to": value("to") or "", "strict": "y" if value("strict", False) else "n",
+        self.dismiss({"title": value("title"), "to": value("to") or "", "strict": bool(value("strict", False)),
                       "level": value("level", "r"), "cwd": value("cwd"), "body": value("body"),
-                      "hold": "y" if value("hold", False) else "n"})
+                      "hold": bool(value("hold", False))})
 
     def on_button_pressed(self, event):
         self.dismiss(None) if event.button.id == "cancel" else self.action_submit()
@@ -161,7 +162,14 @@ class PauseScreen(ModalScreen):
             self.dismiss((name, None))
         else:
             raw = self.query_one("#minutes").value.strip()
-            self.dismiss((name, float(raw) if raw.replace(".", "", 1).isdigit() else 60.0))
+            try:
+                minutes = float(raw)
+            except ValueError:
+                minutes = 0.0
+            if minutes <= 0:
+                self.notify("minutes must be a number above 0", severity="error")
+                return  # stay on the form so the value can be fixed
+            self.dismiss((name, minutes))
 
 
 def keep_line_breaks():
@@ -193,6 +201,12 @@ class TaskDetail(VerticalScroll):
     TaskDetail #d-events { height: auto; }
     """
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._rendered = {}  # the Markdown text each section already shows, to skip a render that changes nothing
+        self._pending = False  # a Markdown section is waiting for the pane to have a width
+        self._wanted = None  # the last show() asked for, drawn again once the pane has a size
+
     def compose(self) -> ComposeResult:
         yield Static(id="d-head")
         yield Static(id="d-meta")
@@ -209,17 +223,17 @@ class TaskDetail(VerticalScroll):
         a terminal that reports no size gives."""
         widget = self.query_one(f"#{name}", Markdown)
         widget.display = bool(text)
-        if getattr(self, "_rendered", {}).get(name) == text:
+        if self._rendered.get(name) == text:
             return True
         if text and self.size.width < 10:
             return False
         widget.update(text or "")
-        self.__dict__.setdefault("_rendered", {})[name] = text
+        self._rendered[name] = text
         return True
 
     def on_resize(self, event):
         """The pane has a size now: draw what was held back (what was last asked for, not an older task)."""
-        if getattr(self, "_pending", False) and getattr(self, "_wanted", None):
+        if self._pending and self._wanted:
             self.show(*self._wanted)
 
     def show_message(self, head, body=""):
@@ -339,9 +353,7 @@ def agents_line(status, problem=""):
 
 def events_table(conn, task_id, limit=12, cut=300):
     """The events of one task as a table, newest last. limit=None shows all of them, cut=None the whole text."""
-    rows = conn.execute("SELECT * FROM events WHERE task_id = ? ORDER BY id DESC LIMIT ?",
-                        (task_id, -1 if limit is None else limit)).fetchall()
-    total = conn.execute("SELECT COUNT(*) FROM events WHERE task_id = ?", (task_id,)).fetchone()[0]
+    rows, total = latest_events(conn, task_id, limit)
     table = Table.grid(padding=(0, 2))
     table.add_column(style="dim", no_wrap=True)
     table.add_column(no_wrap=True)
@@ -396,6 +408,7 @@ class BoardApp(App):
         self.selected, self.show_all, self.proc = None, False, None
         self.filter, self.states = "", None
         self._agents, self._agents_key, self.agents_problem = {}, None, ""
+        self._columns_width = None  # the table width the columns were last built for
 
     # ---- layout ----------------------------------------------------------
 
@@ -487,19 +500,34 @@ class BoardApp(App):
         haystack = " ".join(str(x or "") for x in (task["id"], task["title"], task["claimed_by"], task["assignee"], state))
         return needle in haystack.lower()
 
+    def update_rows(self, table, rows, t):
+        """Update the rows by task id. The rows are cleared and re-added only when their order or membership
+        changes (a filter, or a task moving to the finished end); otherwise each cell is updated in place."""
+        cells = {}
+        for task, state, _ in rows:
+            who, level, last, left = row_cells(task, state, t)
+            cells[task["id"]] = (Text(ICONS[state], style=STATE_STYLE.get(state, "")), Text(task["id"], style="dim"),
+                                 Text(who, overflow="ellipsis", no_wrap=True), Text(last, style="dim"),
+                                 Text(task["title"], style="dim" if state in ("done", "cancelled") else "",
+                                      overflow="ellipsis", no_wrap=True))
+        if list(cells) != [row.key.value for row in table.ordered_rows]:
+            table.clear()  # rows only; the columns stay
+            for task_id, row in cells.items():
+                table.add_row(*row, key=task_id)
+        else:
+            for task_id, row in cells.items():
+                for key, value in zip(("icon", "id", "agent", "last", "title"), row):
+                    table.update_cell(task_id, key, value)
+
     def refresh_board(self):
         t, all_rows, summary = board_view(self.conn, self.stale_min, self.show_all)
         rows = [row for row in all_rows if self.matches(row[0], row[1])]
         self.announce_changes(all_rows)
         table = self.query_one(DataTable)
-        self.set_columns(table)
-        for task, state, _ in rows:
-            who, level, last, left = row_cells(task, state, t)
-            table.add_row(Text(ICONS[state], style=STATE_STYLE.get(state, "")), Text(task["id"], style="dim"),
-                          Text(who, overflow="ellipsis", no_wrap=True), Text(last, style="dim"),
-                          Text(task["title"], style="dim" if state in ("done", "cancelled") else "", overflow="ellipsis",
-                               no_wrap=True),
-                          key=task["id"])
+        if table.size.width != self._columns_width:
+            self.set_columns(table)
+            self._columns_width = table.size.width
+        self.update_rows(table, rows, t)
         ids = [task["id"] for task, _, _ in rows]
         if self.selected not in ids:
             self.selected = ids[0] if ids else None

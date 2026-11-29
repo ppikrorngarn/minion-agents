@@ -151,6 +151,14 @@ def board_view(conn, stale_min=15, show_all=False):
     return t, rows, summary or "board is empty"
 
 
+def latest_events(conn, task_id, limit=None):
+    """(the latest events of one task, newest first, total count). limit=None takes all of them."""
+    rows = conn.execute("SELECT * FROM events WHERE task_id = ? ORDER BY id DESC LIMIT ?",
+                        (task_id, -1 if limit is None else limit)).fetchall()
+    total = conn.execute("SELECT COUNT(*) FROM events WHERE task_id = ?", (task_id,)).fetchone()[0]
+    return rows, total
+
+
 def recent_events(conn, limit=5, width=100):
     lines = []
     for e in reversed(conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()):

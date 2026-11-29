@@ -83,7 +83,7 @@ terminal narrower than 110 columns the detail pane moves under the list.
 | x | Cancel the selected task if nobody is running it; o reopens it |
 | o | Reopen the selected task |
 | d | Start a dispatcher pass in the background (asks for `--jobs`); output goes to the dispatch log |
-| p | Pause an agent for some minutes, or resume it (a form with Pause and Resume buttons) |
+| p | Pause an agent for some minutes, or resume it (a form with Pause and Resume buttons); a minutes value that is not a number above 0 is refused with a toast |
 | t | Switch between open tasks plus the last hour, and every task |
 | Ctrl+P | Command palette, including themes. The theme and the `t` choice are remembered in `ui.json` next to `agents.json` |
 | q | Quit. A dispatcher started from the UI keeps running |
