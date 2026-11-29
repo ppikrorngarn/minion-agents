@@ -416,6 +416,10 @@ stdin, and the trace keeps the text either way.
 
 A run fails when the exit code is not zero, the reply is empty, or the run
 takes longer than the agent's `timeout`, or else `--timeout`, seconds.
+A timed-out run is killed together with the processes the agent started
+(its tools and shells), so nothing keeps working on the task's folder after
+the task goes to another agent. Ctrl+C on the dispatcher (or a stop signal
+from launchd) stops the running agents the same way.
 
 Optional keys:
 

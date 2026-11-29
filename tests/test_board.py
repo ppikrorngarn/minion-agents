@@ -667,12 +667,14 @@ class TraceTest(Base):
         self.assertIn("outcome: failed", (self.runs_dir() / t / "1-alpha.log").read_text())
 
     def test_timeout_is_traced_too(self):
-        slow = {"cmd": [PY, "-c", "import time; print('partial'); time.sleep(5)"]}
+        slow = {"cmd": [PY, "-c", "import time; print('partial', flush=True); time.sleep(5)"]}
         t = board.add(self.conn, "slow", to="alpha", strict=True)
         dispatcher.dispatch(self.conn, agents={"alpha": slow}, timeout=1, say=lambda l: None)
         line = self.run_event(t)[0]
         self.assertIn("exit=-", line)
-        self.assertIn("outcome: timed out after 1s", (self.runs_dir() / t / "1-alpha.log").read_text())
+        trace = (self.runs_dir() / t / "1-alpha.log").read_text()
+        self.assertIn("outcome: timed out after 1s", trace)
+        self.assertIn("--- stdout ---\npartial", trace)  # what it printed before time ran out is kept
 
     def test_usage_figures_from_the_output(self):
         agent = {"cmd": [PY, "-c", "import json; print(json.dumps(dict(result='hi', total_cost_usd=0.0312, num_turns=7)))"],
@@ -1232,6 +1234,68 @@ class TimeoutTest(Base):
                             say=lambda l: None)
         claimed = next(e for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'claimed'", (t,)))
         self.assertEqual(claimed["text"], "for 65s")
+
+    @unittest.skipIf(sys.platform == "win32", "process groups are checked the POSIX way")
+    def test_the_agent_runs_in_its_own_process_group(self):
+        agent = {"cmd": [PY, "-c", "import os; print('own group' if os.getpgrp() == os.getpid() else 'shared group')"]}
+        t = board.add(self.conn, "grouped", to="alpha")
+        self.dispatch({"alpha": agent})
+        self.assertEqual(db.get(self.conn, t)["result"], "own group")
+
+    @unittest.skipIf(sys.platform == "win32", "os.killpg is POSIX")
+    def test_timeout_stops_the_processes_the_agent_started(self):
+        # The agent starts a child that keeps writing to a file, then runs out of time itself.
+        # The child must stop too: the task goes to another agent, working in the same folder.
+        # Its output goes to DEVNULL, so the file's growth is the only sign it is still working.
+        mark = Path(self.tmp.name) / "child.log"
+        child = "import sys, time\nfor _ in range(50):\n    open(sys.argv[1], 'a').write('tick\\n')\n    time.sleep(0.1)"
+        parent = ("import os, subprocess, sys, time\n"
+                  "subprocess.Popen([sys.executable, '-c', sys.argv[2], sys.argv[1]], "
+                  "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                  "end = time.time() + 1.5\n"
+                  "while not os.path.exists(sys.argv[1]) and time.time() < end: time.sleep(0.02)\n"
+                  "time.sleep(5)")
+        agent = {"cmd": [PY, "-c", parent, str(mark), child]}
+        t = board.add(self.conn, "slow with a child", to="alpha", strict=True)
+        dispatcher.dispatch(self.conn, agents={"alpha": agent}, timeout=2, say=lambda l: None)
+        failed = [e["text"] for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'failed'", (t,))]
+        self.assertEqual(failed[0], "timed out after 2s")
+        self.assertTrue(mark.exists())  # the child was working before the timeout
+        time.sleep(0.5)
+        size = mark.stat().st_size
+        time.sleep(0.5)
+        self.assertEqual(mark.stat().st_size, size)  # and stopped when the run timed out
+
+    @unittest.skipIf(sys.platform == "win32", "os.killpg is POSIX")
+    def test_ctrl_c_on_the_dispatcher_stops_the_running_agent(self):
+        # The agents run in their own process groups, so Ctrl+C on the dispatcher
+        # does not reach them by itself: it must stop them before it exits.
+        pidfile = Path(self.tmp.name) / "agent.pid"
+        slow = {"cmd": [PY, "-c", "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(30)",
+                        str(pidfile)]}
+        board.add(self.conn, "first", to="alpha", strict=True)
+        board.add(self.conn, "second", to="beta", strict=True)
+
+        def say(line):
+            if "-> beta" in line:  # alpha was started; wait until its process is really there
+                end = time.time() + 5
+                while not pidfile.exists() and time.time() < end:
+                    time.sleep(0.02)
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            dispatcher.dispatch(self.conn, agents={"alpha": slow, "beta": slow}, timeout=30, jobs=2, say=say)
+        self.assertTrue(pidfile.exists())  # the agent really started before the Ctrl+C
+        pid = int(pidfile.read_text())
+        end = time.time() + 5
+        while time.time() < end:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break  # the agent is gone
+            time.sleep(0.05)
+        else:
+            self.fail(f"agent {pid} is still running after Ctrl+C on the dispatcher")
 
 
 class CommitTest(Base):

@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import sys
 import time
 from pathlib import Path
@@ -316,6 +317,10 @@ def run(a, conn):
         from .tui import run_ui  # Textual is only needed here, so the other commands start without importing it
         run_ui(conn, a.stale)
     elif a.cmd == "dispatch":
+        try:
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # launchd stops us with SIGTERM: clean up like Ctrl+C
+        except ValueError:
+            pass  # handlers can only be installed on the main thread; tests may call main from another
         while True:
             dispatch(conn, timeout=a.timeout, dry_run=a.dry_run, jobs=a.jobs)
             if not a.loop:
