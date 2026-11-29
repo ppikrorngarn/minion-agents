@@ -111,6 +111,21 @@ class BoardTest(Base):
         self.assertTrue(board.release(self.conn, t, "alpha", "need a human"))
         self.assertEqual(self.status(t), "ready")
 
+    def test_events_are_indexed_by_task(self):
+        sql = self.conn.execute("SELECT sql FROM sqlite_master WHERE name = 'events_task'").fetchone()["sql"]
+        self.assertIn("events(task_id, at)", sql)
+        plan = " ".join(r["detail"] for r in self.conn.execute("EXPLAIN QUERY PLAN SELECT MAX(at) FROM events WHERE task_id = 't_x'"))
+        self.assertIn("events_task", plan)  # board_view's per-task last-event lookup goes through the index, not a scan
+
+    def test_old_board_gains_the_events_index(self):
+        old_path = str(Path(self.tmp.name) / "old.db")
+        old = db.connect(old_path)
+        old.execute("DROP INDEX events_task")  # board made before the index
+        old.close()
+        conn = db.connect(old_path)
+        self.addCleanup(conn.close)
+        self.assertTrue(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'events_task'").fetchone())
+
     def test_race_has_exactly_one_winner_per_task(self):
         ids = [board.add(self.conn, f"race {i}") for i in range(ROUNDS)]
         ctx = multiprocessing.get_context("spawn")
