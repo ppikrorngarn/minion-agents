@@ -26,7 +26,7 @@ from .config import ConfigError, load_config
 from .db import get
 from .dispatcher import self_command
 from .forms import add_from_answers
-from .view import agent_status, ago, board_view, row_cells, stamp
+from .view import STATE_ORDER, agent_status, ago, board_view, event_text, holder_of, level_of, row_cells, stamp
 
 ICONS = {"running": "●", "STALE": "◐", "expired": "◌", "ready": "○", "held": "◇", "blocked": "✗", "done": "✓",
          "cancelled": "–"}
@@ -236,8 +236,9 @@ class TaskDetail(VerticalScroll):
         self._wanted = (conn, task_id, full)
         task = get(conn, task_id)
         self.query_one("#d-head").update(Text(task["title"]))
+        level = level_of(task)
         parts = [task["id"], f"for {task['assignee'] or 'anyone'}{' (strict)' if task['strict'] else ''}",
-                 "commit" if task["commit_changes"] else "edit" if task["edit"] else "read-only"]
+                 "read-only" if level == "read" else level]
         if task["status"] == "running":
             remaining = task["claim_expires"] - time.time()
             parts.append(f"held by {task['claimed_by']}, " + (f"{ago(remaining)} left" if remaining > 0 else "claim expired"))
@@ -312,7 +313,7 @@ def counts_line(rows, show_all):
     """Chips for how many tasks are in each state."""
     counts = Counter(state for _, state, _ in rows)
     line = Text()
-    for state in ("running", "STALE", "expired", "ready", "held", "blocked", "done", "cancelled"):
+    for state in STATE_ORDER:
         if counts[state]:
             recent = "" if show_all or state not in ("done", "cancelled") else " 1h"
             label = f"{ICONS[state]} {counts[state]} {state.lower()}{recent}"
@@ -349,7 +350,7 @@ def events_table(conn, task_id, limit=12, cut=300):
     if total > len(rows):
         table.add_row("", "", "", Text(f"… {total - len(rows)} earlier", style="dim"))
     for e in reversed(rows):
-        body = "" if e["kind"] == "done" else " ".join(e["text"].split())[:cut]
+        body = " ".join(event_text(e).split())[:cut]
         table.add_row(time.strftime("%H:%M:%S", time.localtime(e["at"])),
                       e["agent"], Text(e["kind"], style=KIND_STYLE.get(e["kind"], "")), body)
     return table
@@ -526,7 +527,7 @@ class BoardApp(App):
                 before = self.states.get(task_id)
                 if before is None or before == state:
                     continue
-                who = task["claimed_by"] or task["assignee"] or "anyone"
+                who = holder_of(task)
                 if state == "done":
                     self.notify(f"{task_id} done by {who}\n{task['title']}", title="✓ done", timeout=8)
                 elif state == "blocked":

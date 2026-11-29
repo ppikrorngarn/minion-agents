@@ -2135,6 +2135,62 @@ class SessionTest(Base):
         self.assertEqual((task["assignee"], task["strict"], task["follows"]), ("alpha", 1, first))
 
 
+class ViewHelpersTest(Base):
+    def test_level_of(self):
+        read = board.add(self.conn, "read it")
+        edit = board.add(self.conn, "edit it", edit=True, cwd=self.tmp.name)
+        commit = board.add(self.conn, "commit it", commit=True, cwd=self.tmp.name)
+        self.assertEqual([view.level_of(db.get(self.conn, t)) for t in (read, edit, commit)],
+                         ["read", "edit", "commit"])
+
+    def test_holder_and_row_rules_on_a_done_task(self):
+        t = board.add(self.conn, "finished work", to="beta")
+        board.claim(self.conn, t, "alpha", ttl=600, steal=True)
+        running = dict(db.get(self.conn, t), last_at=db.now())
+        self.assertEqual((view.holder_of(running), view.for_whom(running)), ("alpha", "alpha"))
+        board.done(self.conn, t, "alpha", "all done")
+        done = dict(db.get(self.conn, t), last_at=db.now())
+        # A done task keeps its claim holder: compare names it, but rows and list still name the assignee.
+        self.assertEqual((view.holder_of(done), view.for_whom(done)), ("alpha", "beta"))
+        self.assertEqual(view.row_cells(done, "done", db.now())[0], "beta")
+        self.assertIn(f"{t}  alpha  done", view.render_compare([db.get(self.conn, t)]))
+        free = db.get(self.conn, board.add(self.conn, "for anyone"))
+        self.assertEqual((view.holder_of(free), view.for_whom(free)), ("anyone", "anyone"))
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(out):
+            cli.main(["list", "--all"])
+        line = next(l for l in out.getvalue().splitlines() if l.startswith(t)).split()
+        self.assertEqual(line[1:3], ["done", "beta"])
+
+    def test_event_text_blanks_only_done(self):
+        t = board.add(self.conn, "a task")
+        board.claim(self.conn, t, "alpha")
+        board.note(self.conn, t, "alpha", "halfway there")
+        board.done(self.conn, t, "alpha", "the result")
+        by_kind = {e["kind"]: e for e in self.conn.execute("SELECT * FROM events WHERE task_id = ?", (t,))}
+        self.assertEqual(view.event_text(by_kind["done"]), "")
+        self.assertEqual(view.event_text(by_kind["note"]), "halfway there")
+
+    def test_render_task_returns_text_and_prints_nothing(self):
+        t = board.add(self.conn, "finished work", body="the brief", to="beta")
+        board.claim(self.conn, t, "alpha", ttl=600, steal=True)
+        board.done(self.conn, t, "alpha", "all done")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            text = view.render_task(self.conn, db.get(self.conn, t))
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn(f"{t}  finished work", text)
+        self.assertIn("status:   done", text)
+        self.assertIn("for:      beta", text)
+        self.assertIn("Result:\nall done", text)
+        done_line = next(l for l in text.splitlines() if "alpha" in l and "done" in l)
+        self.assertEqual(done_line.split()[-1], "done")  # the result is shown above, not repeated here
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(out):
+            cli.main(["show", t])
+        self.assertEqual(out.getvalue(), text + "\n")
+
+
 class UiHelpersTest(Base):
     def test_add_form_levels_and_checks(self):
         t, msg = forms.add_from_answers(self.conn, {"title": "read it", "to": "alpha", "level": "r"})
@@ -2158,8 +2214,9 @@ class UiHelpersTest(Base):
         board.claim(self.conn, t, "alpha", ttl=600)
         agents.set_down(self.conn, "beta", 30)
         _, rows, _ = view.board_view(self.conn)
-        line = view.agent_states(self.conn, {"alpha": {"parallel": 2}, "beta": {}}, rows)
-        self.assertEqual(line, "agents: alpha up 1/2   beta resting 0/1")
+        status = view.agent_status(self.conn, {"alpha": {"parallel": 2}, "beta": {}}, rows)
+        self.assertEqual([(a["name"], a["up"], a["running"], a["parallel"]) for a in status],
+                         [("alpha", True, 1, 2), ("beta", False, 0, 1)])
 
     def test_ui_refuses_without_a_terminal(self):
         with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), self.assertRaises(SystemExit):
