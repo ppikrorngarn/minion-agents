@@ -4,6 +4,7 @@ The dispatcher it starts is a separate process that keeps going if the UI is
 closed; its output goes to the dispatch log (`nextrunner where` shows the path).
 """
 import json
+import math
 import os
 import subprocess
 import time
@@ -166,8 +167,8 @@ class PauseScreen(ModalScreen):
                 minutes = float(raw)
             except ValueError:
                 minutes = 0.0
-            if minutes <= 0:
-                self.notify("minutes must be a number above 0", severity="error")
+            if not math.isfinite(minutes) or not 0 < minutes <= 100000:
+                self.notify("minutes must be a number above 0, up to 100000", severity="error")
                 return  # stay on the form so the value can be fixed
             self.dismiss((name, minutes))
 

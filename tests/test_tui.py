@@ -308,15 +308,19 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
         app.notify = lambda message, **kw: toasts.append(message)
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            await pilot.press("p")
-            await pilot.pause()
-            self.assertIsInstance(app.screen, tui.PauseScreen)
-            app.screen.query_one("#minutes").value = "abc"
-            await pilot.click("#pause-btn")
-            await pilot.pause()
-            self.assertIsInstance(app.screen, tui.PauseScreen)  # stays on the form to fix the value
-            self.assertTrue(agents.is_up(self.conn, "alpha"))  # nothing was paused
-            self.assertTrue(any("minutes" in m for m in toasts))
+            for bad in ("abc", "0", "-5", "nan", "inf", "1e308"):
+                toasts.clear()
+                await pilot.press("p")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, tui.PauseScreen)
+                app.screen.query_one("#minutes").value = bad
+                await pilot.click("#pause-btn")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, tui.PauseScreen)  # stays on the form to fix the value
+                self.assertTrue(agents.is_up(self.conn, "alpha"))  # nothing was paused
+                self.assertTrue(any("minutes" in m for m in toasts), bad)
+                await pilot.press("escape")  # close the form so the next value gets a fresh button
+                await pilot.pause()
 
     async def test_dispatch_starts_a_separate_process(self):
         app = self.app()
