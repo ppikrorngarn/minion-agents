@@ -26,7 +26,7 @@ from .config import ConfigError, load_config
 from .db import get
 from .dispatcher import self_command
 from .forms import add_from_answers
-from .view import STATE_ORDER, agent_status, ago, board_view, event_text, holder_of, level_of, row_cells, stamp
+from .view import CHIP_ORDER, agent_status, ago, board_view, event_text, holder_of, level_of, row_cells, stamp
 
 ICONS = {"running": "●", "STALE": "◐", "expired": "◌", "ready": "○", "held": "◇", "blocked": "✗", "done": "✓",
          "cancelled": "–"}
@@ -313,7 +313,7 @@ def counts_line(rows, show_all):
     """Chips for how many tasks are in each state."""
     counts = Counter(state for _, state, _ in rows)
     line = Text()
-    for state in STATE_ORDER:
+    for state in CHIP_ORDER:
         if counts[state]:
             recent = "" if show_all or state not in ("done", "cancelled") else " 1h"
             label = f"{ICONS[state]} {counts[state]} {state.lower()}{recent}"

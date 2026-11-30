@@ -11,7 +11,7 @@ from unittest import mock
 from rich.console import Console
 from textual.widgets import DataTable
 
-from nextrunner import agents, board, db, tui
+from nextrunner import agents, board, db, tui, view
 
 
 def table_text(widget):
@@ -64,6 +64,18 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("● alpha 0/2", text_of(app.query_one("#agents")))
             self.assertIn("first [odd] title", text_of(app.query_one("#d-head")))
             self.assertEqual(app.query_one("#d-body").source, "the brief")
+
+    def test_counts_line_keeps_running_before_stale(self):
+        board.claim(self.conn, self.first, "alpha", ttl=600)
+        quiet = board.add(self.conn, "quiet", to="beta")
+        board.claim(self.conn, quiet, "beta", ttl=600)
+        self.conn.execute("UPDATE events SET at = at - 3600 WHERE task_id = ?", (quiet,))  # silent for an hour -> STALE
+        _, rows, summary = view.board_view(self.conn)
+        chips = tui.counts_line(rows, show_all=False).plain
+        self.assertIn("1 running", chips)
+        self.assertIn("1 stale", chips)
+        self.assertLess(chips.index("running"), chips.index("stale"))
+        self.assertTrue(summary.startswith("1 stale, 1 running"))  # the status summary keeps STALE first
 
     async def test_a_single_newline_in_the_brief_stays_a_line_break(self):
         task = board.add(self.conn, "lines", "step one\nstep two", to="alpha")

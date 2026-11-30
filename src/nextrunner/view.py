@@ -108,6 +108,7 @@ def row_cells(task, state, t):
 
 
 STATE_ORDER = ["STALE", "running", "expired", "ready", "held", "blocked", "done", "cancelled"]
+CHIP_ORDER = ["running", "STALE"] + STATE_ORDER[2:]  # UI chips put running first; the status summary keeps STATE_ORDER
 FINISHED = "('done', 'cancelled')"  # statuses that leave the open list
 
 
