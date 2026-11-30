@@ -2164,3 +2164,15 @@ class UiHelpersTest(Base):
     def test_ui_refuses_without_a_terminal(self):
         with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), self.assertRaises(SystemExit):
             cli.main(["ui"])
+
+
+class FinalNewlineTest(unittest.TestCase):
+    """Every source file ends with a newline, so diffs stay clean."""
+
+    def test_every_source_file_ends_with_a_newline(self):
+        src = Path(__file__).resolve().parents[1] / "src" / "nextrunner"
+        files = sorted(src.glob("*.py"))
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(file=path.name):
+                self.assertTrue(path.read_bytes().endswith(b"\n"), "missing final newline")
