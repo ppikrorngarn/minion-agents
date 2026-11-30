@@ -1581,17 +1581,25 @@ class NewTaskRulesTest(Base):
     def test_folder_is_stored_expanded_and_absolute(self):
         proj = Path(self.tmp.name) / "proj"
         proj.mkdir()
+        # expanduser reads USERPROFILE on Windows and HOME elsewhere, so patch both.
+        # Compare real, case-folded paths: the temp folder may be a symlink or an
+        # 8.3 short name, and Windows paths are case-insensitive.
+        want = os.path.normcase(os.path.realpath(str(proj)))
+
+        def stored(task_id):
+            return os.path.normcase(os.path.realpath(db.get(self.conn, task_id)["cwd"]))
+
         with mock.patch.dict(os.environ, {"HOME": self.tmp.name, "USERPROFILE": self.tmp.name}):
             t = self.cli("add", "tilde", "--cwd", "~/proj")
-            self.assertEqual(db.get(self.conn, t)["cwd"], str(proj))
+            self.assertEqual(stored(t), want)
             t, _ = forms.add_from_answers(self.conn, {"title": "form", "level": "e", "cwd": "~/proj"})
-            self.assertEqual(db.get(self.conn, t)["cwd"], str(proj))
+            self.assertEqual(stored(t), want)
         with mock.patch("os.getcwd", return_value=self.tmp.name):
             t = self.cli("add", "relative", "--cwd", "proj")
-            self.assertEqual(db.get(self.conn, t)["cwd"], str(proj))
+            self.assertEqual(stored(t), want)
             first = board.add(self.conn, "first", to="alpha", cwd="proj")
             t = self.cli("add", "follow", "--follow", first)  # the inherited folder is made absolute too
-            self.assertEqual(db.get(self.conn, t)["cwd"], str(proj))
+            self.assertEqual(stored(t), want)
         self.assertIsNone(board.check_new_task(self.conn))
 
 
