@@ -749,6 +749,52 @@ class CancelTest(Base):
         self.addCleanup(backup.close)
         self.assertEqual(backup.execute("SELECT result FROM tasks WHERE id = 't_old1'").fetchone()[0], "the answer")
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_backup_before_cancel_is_private_before_sqlite_opens_it(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace("'blocked', 'cancelled'", "'blocked'"))
+        old.commit(); old.close()
+        real_connect, modes = sqlite3.connect, []
+        def watching_connect(target, *args, **kwargs):
+            if str(target).endswith(".before-cancel.tmp"):
+                modes.append(Path(target).stat().st_mode & 0o777)
+            return real_connect(target, *args, **kwargs)
+        with mock.patch.object(db.sqlite3, "connect", watching_connect):
+            conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertEqual(modes, [0o600])  # already private when the copy starts
+        self.assertEqual(path.with_name("old.db.before-cancel").stat().st_mode & 0o777, 0o600)
+
+    def test_failed_backup_leaves_nothing_and_the_next_open_makes_a_full_one(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace("'blocked', 'cancelled'", "'blocked'"))
+        old.execute("INSERT INTO tasks (id, title, created_by, created_at, updated_at, status, result) "
+                    "VALUES ('t_old1', 'kept', 'human', 1, 1, 'done', 'the answer')")
+        old.commit(); old.close()
+        backup = path.with_name("old.db.before-cancel")
+        real_connect = sqlite3.connect
+        def failing_connect(target, *args, **kwargs):
+            conn = real_connect(target, *args, **kwargs)
+            if Path(target) == path and not kwargs:  # widen_status's reader, not the board itself
+                conn = mock.Mock(wraps=conn)
+                conn.backup.side_effect = sqlite3.OperationalError("disk I/O error")
+            return conn
+        with mock.patch.object(db.sqlite3, "connect", failing_connect):
+            with self.assertRaises(sqlite3.OperationalError):
+                db.connect(str(path))
+        self.assertFalse(backup.exists())
+        tmp = backup.with_name(backup.name + ".tmp")
+        self.assertFalse(tmp.exists())
+        tmp.write_text("leftover from a failed try")  # must not be mistaken for the copy
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertFalse(tmp.exists())
+        copy = sqlite3.connect(backup)
+        self.addCleanup(copy.close)
+        self.assertEqual(copy.execute("SELECT result FROM tasks WHERE id = 't_old1'").fetchone()[0], "the answer")
+
 
 def opener(db_path, barrier, results):
     barrier.wait()  # both openers go for the same old board at the same moment

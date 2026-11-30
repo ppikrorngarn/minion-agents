@@ -1,4 +1,5 @@
 """The board file: schema, connection, and the few helpers everything shares."""
+import os
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -116,14 +117,24 @@ def widen_status(conn, path):
         # A separate reader copies the committed board, WAL contents included:
         # conn itself is inside the migration's write transaction, and a copy
         # of the file alone could miss rows that are still only in the WAL.
+        # The copy lands on a private temporary name first and is renamed into
+        # place only when complete, so a failed try leaves no half-made backup
+        # that the next open would mistake for a finished one.
+        tmp = backup.with_name(backup.name + ".tmp")
+        tmp.unlink(missing_ok=True)  # a leftover from an earlier failed try
+        paths.private_file(tmp)
         src = sqlite3.connect(path)
-        dest = sqlite3.connect(backup)
+        dest = sqlite3.connect(tmp)
         try:
-            src.backup(dest)
-        finally:
-            dest.close()
-            src.close()
-        paths.private_file(backup)
+            try:
+                src.backup(dest)
+            finally:
+                dest.close()
+                src.close()
+            os.replace(tmp, backup)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     cols = ", ".join(col["name"] for col in conn.execute("PRAGMA table_info(tasks)"))
     conn.execute(TASKS_TABLE.replace("IF NOT EXISTS tasks", "tasks_new"))
     conn.execute(f"INSERT INTO tasks_new ({cols}) SELECT {cols} FROM tasks")
