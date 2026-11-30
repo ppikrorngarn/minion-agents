@@ -68,15 +68,16 @@ def _check_command(where, command):
 def check_agents(agents):
     """[(level, text)] for each problem or confirmation. level is 'ok', 'warn' or 'error'.
 
-    The shape of the file is checked by config.problems, the same checks dispatch and the UI run,
-    one error line per problem so one run lists everything to fix; here only what depends on
-    this machine: the programs on PATH and the folders that exist.
+    The shape of the file is checked by config.check_shape, the same checks dispatch and the UI
+    run, one error line per problem so one run lists everything to fix. The machine checks (the
+    programs on PATH, the folders that exist) still run for every agent and hook whose own shape
+    is fine; only the broken entries are skipped.
     """
-    found = config.problems(agents)
-    if found:
-        return [("error", text) for text in found]
-    cfg = config.parse(agents)
-    results = []
+    cfg, by_entry = config.check_shape(agents)
+    results = [("error", text) for texts in by_entry.values() for text in texts]
+    if cfg is None:
+        return results  # the file itself is unsound: no entry can be machine-checked
+    broken = set(by_entry)
 
     def add(level, text):
         results.append((level, text))
@@ -88,6 +89,8 @@ def check_agents(agents):
         add("ok", f"edit tasks may point inside: {', '.join(cfg.roots)}")
     hook_problems = 0
     for kind, command in cfg.hooks.items():
+        if f"{HOOKS}.{kind}" in broken:
+            continue
         problem = _check_command(f"{HOOKS}.{kind}", command)
         if problem:
             add("error", problem)
@@ -95,6 +98,8 @@ def check_agents(agents):
     if cfg.hooks and not hook_problems:
         add("ok", f"hooks: {', '.join(cfg.hooks)}")
     for name, spec in cfg.agents.items():
+        if name in broken:
+            continue
         problems = 0
         for key in COMMAND_KEYS:
             command = spec.get(key)

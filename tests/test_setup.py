@@ -201,6 +201,23 @@ class DoctorTest(unittest.TestCase):
         self.assertTrue(any("a: parallel" in line for line in lines), lines)
         self.assertTrue(any("b: timeout" in line for line in lines), lines)
 
+    def test_doctor_reports_shape_and_machine_problems_in_one_run(self):
+        raw = {"a": {"cmd": [PY, "{prompt}"], "parallel": "2"},
+               "b": {"cmd": ["no-such-program-xyz", "{prompt}"]},
+               "c": {"cmd": [PY, "{prompt}"]}}
+        results = self.levels(raw)
+        errors = [text for level, text in results if level == "error"]
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any(e.startswith("a: parallel must be a whole number") for e in errors), errors)
+        self.assertIn("b.cmd: cannot find the program 'no-such-program-xyz' on PATH", errors)
+        self.assertIn(("ok", "c: read only, parallel 1"), results)  # the good agent is still confirmed
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": tmp}):
+            (Path(tmp) / "agents.json").write_text(json.dumps(raw))
+            lines, count = setup.doctor()
+        self.assertEqual(count, 2)
+        self.assertTrue(any("a: parallel" in line for line in lines), lines)
+        self.assertTrue(any("cannot find the program" in line for line in lines), lines)
+
     def test_parse_joins_every_shape_problem_into_one_message(self):
         raw = {"$hooks": {"done": [PY, "{prompt}"]},
                "a": {"cmd": [PY, "{prompt}"], "parallel": "2"},
@@ -211,6 +228,15 @@ class DoctorTest(unittest.TestCase):
         message = str(stop.exception)
         for part in ("unknown placeholder {prompt}", "a: parallel must be a whole number", "b: reply must be stdout"):
             self.assertIn(part, message)
+
+    def test_parse_expands_the_file_once(self):
+        with mock.patch.object(config, "expand", wraps=config.expand) as expanded:
+            with self.assertRaises(config.ConfigError):
+                config.parse({"a": {"cmd": [PY, "{prompt}"], "parallel": "2"}})
+            self.assertEqual(expanded.call_count, 1)
+        with mock.patch.object(config, "expand", wraps=config.expand) as expanded:
+            config.parse({"a": {"cmd": [PY, "{prompt}"]}})
+            self.assertEqual(expanded.call_count, 1)
 
     def test_usage_patterns_are_checked(self):
         base = {"cmd": [PY, "{prompt}"]}
@@ -255,6 +281,14 @@ class DoctorTest(unittest.TestCase):
                 errors = self.errors(raw)
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn(expected, errors[0])
+
+    def test_doctor_machine_checks_a_good_hook_even_when_another_is_broken(self):
+        raw = {"$hooks": {"done": [PY, "{prompt}"], "failed": ["no-such-program-xyz", "{id}"]},
+               "a": {"cmd": [PY, "{prompt}"]}}
+        errors = self.errors(raw)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any(e.startswith("$hooks.done:") and "unknown placeholder {prompt}" in e for e in errors), errors)
+        self.assertIn("$hooks.failed: cannot find the program 'no-such-program-xyz' on PATH", errors)
 
     def test_doctor_reports_a_missing_file_and_bad_json(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": tmp}):

@@ -50,10 +50,11 @@ def parse(raw):
     depend on the machine, so dispatch, the UI and doctor share them; doctor adds the machine
     checks on top.
     """
-    found = problems(raw)
+    cfg, by_entry = check_shape(raw)
+    found = [text for texts in by_entry.values() for text in texts]
     if found:
         raise ConfigError("; ".join(found))
-    return Config(expand(raw), hooks_of(raw), roots_of(raw))
+    return cfg
 
 
 def problems(raw):
@@ -62,19 +63,35 @@ def problems(raw):
     [] when the shape is good. parse() refuses the file when this list is not empty; doctor
     prints one error line per message, so one run says everything there is to fix.
     """
+    _cfg, by_entry = check_shape(raw)
+    return [text for texts in by_entry.values() for text in texts]
+
+
+def check_shape(raw):
+    """Expand agents.json once and check every entry: (Config or None, {entry: [message, ...]}).
+
+    Config is None when the file itself is unsound (not an object, no agents, a bad $lists,
+    $hooks or $roots); that problem sits under the key None. Otherwise each broken agent name
+    or "$hooks.kind" maps to its messages. Entries with no problems are absent, so doctor can
+    run the machine checks for just the entries whose own shape is fine.
+    """
     if not isinstance(raw, dict) or not [n for n in raw if not n.startswith("$")]:
-        return ["agents.json must be an object with at least one agent"]
+        return None, {None: ["agents.json must be an object with at least one agent"]}
     try:
-        agents, hooks, _roots = expand(raw), hooks_of(raw), roots_of(raw)
+        agents, hooks, roots = expand(raw), hooks_of(raw), roots_of(raw)
     except ValueError as err:
-        return [str(err)]
-    found = []
+        return None, {None: [str(err)]}
+    found = {}
     for kind, command in hooks.items():
-        found += placeholder_problems(command, HOOK_FIELDS, f"{HOOKS}.{kind}",
-                                      "; hooks know " + ", ".join("{" + f + "}" for f in sorted(HOOK_FIELDS)))
+        texts = placeholder_problems(command, HOOK_FIELDS, f"{HOOKS}.{kind}",
+                                     "; hooks know " + ", ".join("{" + f + "}" for f in sorted(HOOK_FIELDS)))
+        if texts:
+            found[f"{HOOKS}.{kind}"] = texts
     for name, spec in agents.items():
-        found += agent_problems(name, spec)
-    return found
+        texts = agent_problems(name, spec)
+        if texts:
+            found[name] = texts
+    return Config(agents, hooks, roots), found
 
 
 def agent_problems(name, spec):
