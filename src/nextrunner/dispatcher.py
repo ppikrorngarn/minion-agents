@@ -11,7 +11,8 @@ from .agents import COOLDOWN_MIN, TRANSIENT_HITS, TRANSIENT_MIN, classify, limit
 from .board import claim, done, last_session, release
 from .config import load_config
 from .db import CLAIMABLE, board_dir, get, log, now, tx
-from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, run_agent, run_hook, stop_all
+from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, reset_stop, run_agent, run_hook, \
+    stop_all
 
 # Set in the environment of every agent the dispatcher starts, to the ID of the task it is
 # running. The command line reads it: inside a run, the commands that are a person's call
@@ -190,6 +191,7 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
         roots = cfg.roots if roots is None else roots
     hooks = hooks or {}
     roots = roots or []
+    reset_stop()  # a new pass may start agents even if an earlier pass was stopped
     free = conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} ORDER BY created_at, rowid", {"now": now()}).fetchall()
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         try:

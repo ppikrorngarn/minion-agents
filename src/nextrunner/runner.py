@@ -97,31 +97,55 @@ def usage_line(spec_usage, text):
 
 
 def stop_group(proc):
-    """Kill the agent and the processes it started (tools, shells), not just the agent itself."""
+    """Kill the agent and the processes it started (tools, shells), not just the agent itself.
+
+    Never raises OSError: a process that is already gone, or one we may not kill
+    (EPERM / PermissionError), must not stop us from killing the others.
+    """
     if os.name == "nt":
         try:
             os.kill(proc.pid, signal.CTRL_BREAK_EVENT)  # reaches the group made with CREATE_NEW_PROCESS_GROUP
         except OSError:
             pass
-        proc.kill()
+        try:
+            proc.kill()
+        except OSError:
+            pass
     else:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
-            proc.kill()  # the group is already gone
+            try:
+                proc.kill()  # the group is already gone
+            except OSError:
+                pass
 
 
 _live = set()                  # the agent processes running right now, for stop_all
 _live_lock = threading.Lock()
+_stopping = False              # set by stop_all: no new agent may start until reset_stop
+
+
+def reset_stop():
+    """Allow agents to start again. dispatch() calls this at the start of every pass,
+    because `dispatch --loop` and the tests call dispatch() many times in one process."""
+    global _stopping
+    with _live_lock:
+        _stopping = False
 
 
 def stop_all():
     """Stop every agent that is running now. The agents are in their own process groups,
     so Ctrl+C (or SIGTERM) on the dispatcher does not reach them by itself."""
+    global _stopping
     with _live_lock:
+        _stopping = True
         procs = list(_live)
     for proc in procs:
-        stop_group(proc)
+        try:
+            stop_group(proc)
+        except OSError:
+            pass  # one agent we cannot kill must not leave the others alive
 
 
 def start_and_wait(cmd, cwd, timeout, env, stdin):
@@ -133,11 +157,23 @@ def start_and_wait(cmd, cwd, timeout, env, stdin):
     (holding what was printed) or OSError.
     """
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    with _live_lock:
+        if _stopping:
+            raise OSError("dispatcher is stopping")
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
                             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, **group)
     with _live_lock:
         _live.add(proc)
     try:
+        with _live_lock:
+            stopping = _stopping
+        if stopping:  # stop_all ran between Popen and registration: kill it at once, do not let it run
+            stop_group(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            raise OSError("dispatcher is stopping")
         stdout, stderr = proc.communicate(input=stdin, timeout=timeout)
     except subprocess.TimeoutExpired as err:
         stop_group(proc)
@@ -145,6 +181,10 @@ def start_and_wait(cmd, cwd, timeout, env, stdin):
             err.output, err.stderr = proc.communicate(timeout=5)  # keep what it printed before time ran out
         except subprocess.TimeoutExpired:
             err.output, err.stderr = "", ""  # a grandchild that escaped the group still holds the pipes
+        try:
+            proc.wait(timeout=5)  # reap the killed agent even when the pipes stayed open
+        except subprocess.TimeoutExpired:
+            pass
         raise
     finally:
         with _live_lock:

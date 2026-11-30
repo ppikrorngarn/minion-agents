@@ -4,6 +4,7 @@ import io
 import json
 import multiprocessing
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1296,6 +1297,90 @@ class TimeoutTest(Base):
             time.sleep(0.05)
         else:
             self.fail(f"agent {pid} is still running after Ctrl+C on the dispatcher")
+
+
+class StopTest(Base):
+    """stop_all and the stopping flag: stopping the dispatcher stops every agent, and no new one starts."""
+
+    def setUp(self):
+        super().setUp()
+        runner.reset_stop()
+        self.addCleanup(runner.reset_stop)
+
+    def test_stop_all_keeps_going_when_one_process_cannot_be_killed(self):
+        bad, good = mock.Mock(), mock.Mock()
+        with runner._live_lock:
+            runner._live.update((bad, good))
+
+        def discard():
+            with runner._live_lock:
+                runner._live.difference_update((bad, good))
+        self.addCleanup(discard)
+
+        tried = []
+
+        def stop(proc):
+            tried.append(proc)
+            if proc is bad:
+                raise PermissionError(13, "Access is denied")  # EPERM on Windows
+        with mock.patch.object(runner, "stop_group", side_effect=stop):
+            runner.stop_all()  # must not raise, and must still try the other process
+        self.assertEqual(set(tried), {bad, good})
+
+    def test_stop_group_swallows_oserror_from_kill(self):
+        for name in ("posix", "nt"):
+            proc = mock.Mock()
+            proc.pid = 4321
+            proc.kill.side_effect = PermissionError("denied")
+            with mock.patch.object(runner.os, "name", name), \
+                    mock.patch.object(runner.os, "kill", side_effect=OSError("gone"), create=True), \
+                    mock.patch.object(runner.os, "killpg", side_effect=OSError("gone"), create=True), \
+                    mock.patch.object(runner.signal, "CTRL_BREAK_EVENT", 1, create=True):
+                runner.stop_group(proc)  # must not raise on either platform
+            proc.kill.assert_called()
+
+    def test_agent_submitted_after_stop_all_does_not_run(self):
+        mark = Path(self.tmp.name) / "ran"
+        runner.stop_all()
+        with self.assertRaises(OSError):
+            runner.start_and_wait([PY, "-c", "import sys; open(sys.argv[1], 'w').close()", str(mark)],
+                                  self.tmp.name, 30, None, None)
+        self.assertFalse(mark.exists())  # it never started
+
+    def test_agent_started_while_stop_all_runs_is_killed_at_once(self):
+        # stop_all lands after Popen but before the process is registered: it must still be killed,
+        # not left to run to its full timeout.
+        real_popen = subprocess.Popen
+        started = []
+
+        def popen_then_stop(*args, **kwargs):
+            proc = real_popen(*args, **kwargs)
+            started.append(proc)
+            runner.stop_all()
+            return proc
+        with mock.patch.object(runner.subprocess, "Popen", side_effect=popen_then_stop):
+            with self.assertRaises(OSError):
+                runner.start_and_wait([PY, "-c", "import time; time.sleep(30)"], self.tmp.name, 30, None, None)
+        self.assertIsNotNone(started[0].poll())  # killed and reaped, not still running
+
+    def test_timed_out_agent_is_reaped_after_the_communicate_fallback(self):
+        proc = mock.Mock()
+        proc.communicate.side_effect = subprocess.TimeoutExpired("cmd", 1)  # both calls time out
+        with mock.patch.object(runner.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(runner, "stop_group"):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                runner.start_and_wait(["agent"], self.tmp.name, 1, None, None)
+        proc.wait.assert_called()  # the killed agent is reaped even when the pipes stayed open
+
+    def test_sigterm_handler_exits_zero(self):
+        handlers = {}
+        with mock.patch.object(cli.signal, "signal", side_effect=lambda sig, fn: handlers.__setitem__(sig, fn)), \
+                mock.patch.object(cli, "dispatch"), \
+                mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+            cli.main(["dispatch"])
+        with self.assertRaises(SystemExit) as stop:
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+        self.assertEqual(stop.exception.code, 0)  # a launchd stop is a clean stop, not a crash
 
 
 class CommitTest(Base):

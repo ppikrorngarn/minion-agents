@@ -318,7 +318,7 @@ def run(a, conn):
         run_ui(conn, a.stale)
     elif a.cmd == "dispatch":
         try:
-            signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # launchd stops us with SIGTERM: clean up like Ctrl+C
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # launchd stops us with SIGTERM: a clean stop, not a crash
         except ValueError:
             pass  # handlers can only be installed on the main thread; tests may call main from another
         while True:
