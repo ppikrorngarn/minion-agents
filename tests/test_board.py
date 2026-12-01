@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -1119,6 +1120,52 @@ class CommitTest(Base):
         text = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'commit'", (t,)).fetchone()["text"]
         self.assertTrue(text.startswith("skipped: .git/config changed during the run"), text)
         self.assertEqual(self.status(t), "done")  # the task itself is done; only the commit is withheld
+
+    def break_index(self):
+        # A directory where the index file should be makes git status fail, while rev-parse still says this is a repo.
+        index = self.repo / ".git" / "index"
+        index.rename(self.repo / ".git" / "index.bak")
+        index.mkdir()
+
+    def test_git_status_failing_before_the_run_commits_nothing(self):
+        self.break_index()
+        t = board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), commit=True)
+        self.dispatch({"alpha": EDITOR})
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "start")  # not even the already-dirty files
+        text = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'commit'", (t,)).fetchone()["text"]
+        self.assertTrue(text.startswith("skipped: git status failed"), text)
+        self.assertEqual(self.status(t), "done")
+
+    def test_git_status_failing_after_the_run_commits_nothing(self):
+        breaker = {"cmd_edit": [PY, "-c", (
+            "from pathlib import Path\n"
+            "Path('a.txt').write_text('new\\n')\n"
+            "idx = Path('.git/index'); idx.rename('.git/index.bak'); idx.mkdir()\n"
+            "print('done')")]}
+        t = board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), commit=True)
+        self.dispatch({"alpha": breaker})
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "start")
+        text = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'commit'", (t,)).fetchone()["text"]
+        self.assertTrue(text.startswith("skipped: git status failed"), text)
+        self.assertEqual(self.status(t), "done")
+
+    def test_git_commands_have_a_timeout(self):
+        with mock.patch.object(runner.subprocess, "run", wraps=runner.subprocess.run) as run:
+            runner.git(self.repo, "rev-parse", "--is-inside-work-tree")
+        self.assertEqual(run.call_args.kwargs.get("timeout"), runner.GIT_TIMEOUT)
+
+    def test_a_git_timeout_is_a_failed_command(self):
+        with mock.patch.object(runner.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", runner.GIT_TIMEOUT)):
+            proc = runner.git(self.repo, "status", "--porcelain")
+            self.assertIsNone(runner.git_snapshot(self.repo))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("timed out", proc.stderr)
+
+    def test_a_missing_git_is_a_failed_command(self):
+        with mock.patch.object(runner.subprocess, "run", side_effect=OSError("no git here")):
+            proc = runner.git(self.repo, "status", "--porcelain")
+            self.assertIsNone(runner.git_snapshot(self.repo))
+        self.assertNotEqual(proc.returncode, 0)
 
     def test_commit_implies_edit_and_tells_the_agent(self):
         t = board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), commit=True)

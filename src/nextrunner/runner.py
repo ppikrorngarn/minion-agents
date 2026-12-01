@@ -198,11 +198,18 @@ def run_hook(command, task, agent, kind, text):
 # every git command here, and a run that changed .git/config commits nothing.
 
 GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+GIT_TIMEOUT = 30  # these run on the dispatcher's main thread, so a stuck git must not hold up the whole pass
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", "-C", str(cwd), *GIT_SAFE, *args], capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL)
+    """Run one git command. A timeout or a missing git is returned as a failed command, so callers check returncode."""
+    cmd = ["git", "-C", str(cwd), *GIT_SAFE, *args]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 1, "", f"timed out after {GIT_TIMEOUT}s")
+    except OSError as err:
+        return subprocess.CompletedProcess(cmd, 1, "", str(err))
 
 
 def _file_hash(path):
@@ -213,12 +220,26 @@ def _file_hash(path):
 
 
 def git_snapshot(cwd):
-    """(repo root, {changed path: content hash}, hash of .git/config) for cwd's repo, or None outside a repo."""
-    if git(cwd, "rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
+    """(repo root, {changed path: content hash}, hash of .git/config) for cwd's repo, or None outside a repo or when git fails.
+
+    A failed git status must not pass for an empty one: an empty "already changed" set would make every
+    file that was dirty before the run look new, and it would be committed.
+    """
+    inside = git(cwd, "rev-parse", "--is-inside-work-tree")
+    if inside.returncode or inside.stdout.strip() != "true":
         return None
-    top = Path(git(cwd, "rev-parse", "--show-toplevel").stdout.strip())
-    config = _file_hash(top / git(top, "rev-parse", "--git-path", "config").stdout.strip())  # relative to top, or absolute
-    parts = git(top, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout.split("\0")
+    root = git(cwd, "rev-parse", "--show-toplevel")
+    if root.returncode:
+        return None
+    top = Path(root.stdout.strip())
+    config_path = git(top, "rev-parse", "--git-path", "config")
+    if config_path.returncode:
+        return None
+    config = _file_hash(top / config_path.stdout.strip())  # relative to top, or absolute
+    status = git(top, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if status.returncode:  # a stale index.lock, a permissions error: no snapshot is safer than a wrong one
+        return None
+    parts = status.stdout.split("\0")
     paths, i = set(), 0
     while i < len(parts):
         entry, i = parts[i], i + 1
@@ -238,12 +259,20 @@ def commit_changes(task, agent, before, reply):
     had changes before the run is left alone, and named, because the agent's
     change cannot be told apart from what was there. Anything staged before the
     run stays staged and out of the commit. A run that changed .git/config
-    commits nothing: that file can make git run programs.
+    commits nothing: that file can make git run programs. A git command that
+    fails or times out, before or after the run, also commits nothing.
     """
     if before is None:
+        # None means outside a repo, or a git command failed; ask again to tell the two apart
+        probe = git(task["cwd"], "rev-parse", "--is-inside-work-tree") if task["cwd"] else None
+        if probe is not None and not probe.returncode and probe.stdout.strip() == "true":
+            return "skipped: git status failed before the run"
         return "skipped: the folder is not in a git repository"
     top, was, config = before
-    _, after, config_now = git_snapshot(top)
+    snapshot = git_snapshot(top)
+    if snapshot is None:
+        return "skipped: git status failed"
+    _, after, config_now = snapshot
     if config_now != config:
         return "skipped: .git/config changed during the run; look at it before committing by hand"
     new = sorted(p for p in after if p not in was)
