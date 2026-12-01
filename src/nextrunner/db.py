@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 """
 
+EVENTS_INDEX = "CREATE INDEX IF NOT EXISTS events_task ON events(task_id, at)"  # board_view asks for the last event of every task
+
 SCHEMA = TASKS_TABLE + """
 CREATE TABLE IF NOT EXISTS events (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,7 +49,7 @@ CREATE TABLE IF NOT EXISTS agents (
     down_until REAL NOT NULL,
     reason     TEXT NOT NULL DEFAULT ''
 );
-"""
+""" + EVENTS_INDEX + ";"
 
 
 # A task is free when it is ready, or when its claim ran out (the agent died),
@@ -85,6 +87,7 @@ def connect(path=None):
             conn.execute("ALTER TABLE tasks ADD COLUMN fanout TEXT")  # board made before fan-out
         if "'cancelled'" not in conn.execute("SELECT sql FROM sqlite_master WHERE name = 'tasks'").fetchone()["sql"]:
             widen_status(conn, path)  # board made before `cancel`: the CHECK on status must be rebuilt
+    conn.execute(EVENTS_INDEX)  # also on boards made before the index; IF NOT EXISTS makes it a no-op once built
     conn.execute("PRAGMA synchronous = NORMAL")
     return conn
 
