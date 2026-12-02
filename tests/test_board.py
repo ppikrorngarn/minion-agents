@@ -1335,7 +1335,8 @@ class StopTest(Base):
             with mock.patch.object(runner.os, "name", name), \
                     mock.patch.object(runner.os, "kill", side_effect=OSError("gone"), create=True), \
                     mock.patch.object(runner.os, "killpg", side_effect=OSError("gone"), create=True), \
-                    mock.patch.object(runner.signal, "CTRL_BREAK_EVENT", 1, create=True):
+                    mock.patch.object(runner.signal, "CTRL_BREAK_EVENT", 1, create=True), \
+                    mock.patch.object(runner.signal, "SIGKILL", 9, create=True):  # absent on Windows
                 runner.stop_group(proc)  # must not raise on either platform
             proc.kill.assert_called()
 
