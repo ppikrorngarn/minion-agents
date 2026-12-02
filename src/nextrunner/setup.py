@@ -1,18 +1,14 @@
 """First-run help: `nextrunner init` writes a starter agents.json, `nextrunner doctor` checks the one you have."""
 import json
 import os
-import re
 import shlex
 import shutil
-import string
 from importlib import resources
 from pathlib import Path
 
-from . import paths
-from .agents import HOOK_FIELDS, HOOKS, LISTS, ROOTS, expand, hooks_of, roots_of
-
-KNOWN_FIELDS = {"prompt", "cwd", "out", "board", "session"}
-COMMAND_KEYS = ("cmd", "cmd_edit", "cmd_resume", "cmd_edit_resume")
+from . import config, paths
+from .agents import HOOKS, ROOTS
+from .config import COMMAND_KEYS
 
 
 def example_text():
@@ -61,106 +57,61 @@ def init(agent_args=(), force=False):
             "      the README's agents.json section explains every field"]
 
 
+def _check_command(where, command):
+    """The machine part of checking one command: its program must be runnable here. Returns the problem, or None."""
+    program = command[0]
+    if not (shutil.which(program) or (Path(program).is_file() and Path(program).stat().st_mode & 0o111)):
+        return f"{where}: cannot find the program {program!r} on PATH"
+    return None
+
+
 def check_agents(agents):
-    """[(level, text)] for each problem or confirmation. level is 'ok', 'warn' or 'error'."""
-    results = []
+    """[(level, text)] for each problem or confirmation. level is 'ok', 'warn' or 'error'.
+
+    The shape of the file is checked by config.check_shape, the same checks dispatch and the UI
+    run, one error line per problem so one run lists everything to fix. The machine checks (the
+    programs on PATH, the folders that exist) still run for every agent and hook whose own shape
+    is fine; only the broken entries are skipped.
+    """
+    cfg, by_entry = config.check_shape(agents)
+    results = [("error", text) for texts in by_entry.values() for text in texts]
+    if cfg is None:
+        return results  # the file itself is unsound: no entry can be machine-checked
+    broken = set(by_entry)
 
     def add(level, text):
         results.append((level, text))
 
-    if not isinstance(agents, dict) or not [n for n in agents if not n.startswith("$")]:
-        return [("error", "agents.json must be an object with at least one agent")]
-    try:
-        hooks = hooks_of(agents)
-        roots = roots_of(agents)
-        agents = expand(agents)
-    except ValueError as err:
-        return [("error", str(err))]
-    for root in roots:
+    for root in cfg.roots:
         if not Path(root).expanduser().is_dir():
             add("warn", f"{ROOTS}: {root} is not a folder on this machine")
-    if roots:
-        add("ok", f"edit tasks may point inside: {', '.join(roots)}")
+    if cfg.roots:
+        add("ok", f"edit tasks may point inside: {', '.join(cfg.roots)}")
     hook_problems = 0
-    for kind, command in hooks.items():
-        if not shutil.which(command[0]) and not (Path(command[0]).is_file() and Path(command[0]).stat().st_mode & 0o111):
-            add("error", f"{HOOKS}.{kind}: cannot find the program {command[0]!r} on PATH")
+    for kind, command in cfg.hooks.items():
+        if f"{HOOKS}.{kind}" in broken:
+            continue
+        problem = _check_command(f"{HOOKS}.{kind}", command)
+        if problem:
+            add("error", problem)
             hook_problems += 1
-        for word in command:
-            try:
-                fields = {f for _, f, _, _ in string.Formatter().parse(word) if f is not None}
-            except ValueError as err:
-                add("error", f"{HOOKS}.{kind}: {word!r}: {err} (write a literal brace as {{{{ or }}}})")
-                hook_problems += 1
-                continue
-            for field in sorted(fields - HOOK_FIELDS):
-                add("error", f"{HOOKS}.{kind}: unknown placeholder {{{field}}}; hooks know "
-                             + ", ".join("{" + f + "}" for f in sorted(HOOK_FIELDS)))
-                hook_problems += 1
-    if hooks and not hook_problems:
-        add("ok", f"hooks: {', '.join(hooks)}")
-    for name, spec in agents.items():
-        if not isinstance(spec, dict) or not isinstance(spec.get("cmd"), list) or not spec["cmd"]:
-            add("error", f"{name}: needs a \"cmd\" list")
+    if cfg.hooks and not hook_problems:
+        add("ok", f"hooks: {', '.join(cfg.hooks)}")
+    for name, spec in cfg.agents.items():
+        if name in broken:
             continue
         problems = 0
         for key in COMMAND_KEYS:
             command = spec.get(key)
             if command is None:
                 continue
-            if not isinstance(command, list) or not all(isinstance(w, str) for w in command) or not command:
-                add("error", f"{name}.{key}: must be a list of strings")
+            problem = _check_command(f"{name}.{key}", command)
+            if problem:
+                add("error", problem)
                 problems += 1
-                continue
-            program = command[0]
-            if not (shutil.which(program) or (Path(program).is_file() and Path(program).stat().st_mode & 0o111)):
-                add("error", f"{name}.{key}: cannot find the program {program!r} on PATH")
-                problems += 1
-            for word in command:
-                try:
-                    fields = {f for _, f, _, _ in string.Formatter().parse(word) if f is not None}
-                except ValueError as err:
-                    add("error", f"{name}.{key}: {word!r}: {err} (write a literal brace as {{{{ or }}}})")
-                    problems += 1
-                    continue
-                for field in sorted(fields - KNOWN_FIELDS):
-                    add("error", f"{name}.{key}: unknown placeholder {{{field}}}")
-                    problems += 1
-        reply = spec.get("reply", "stdout")
-        if not (reply in ("stdout", "file") or (isinstance(reply, str) and reply.startswith("json:") and len(reply) > 5)):
-            add("error", f"{name}: reply must be stdout, file or json:<key>, not {reply!r}")
-            problems += 1
-        if reply == "file" and not any("{out}" in w for w in spec["cmd"]):
-            add("error", f"{name}: reply is \"file\" but cmd never uses {{out}}")
-            problems += 1
-        if spec.get("session"):
-            try:
-                if re.compile(spec["session"]).groups < 1:
-                    add("error", f"{name}: the session pattern needs one (group) that captures the ID")
-                    problems += 1
-            except re.error as err:
-                add("error", f"{name}: bad session pattern: {err}")
-                problems += 1
-            if not spec.get("cmd_resume"):
-                add("warn", f"{name}: has a session pattern but no cmd_resume, so sessions are saved and never resumed")
-        usage = spec.get("usage")
-        if usage is not None:
-            if not isinstance(usage, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in usage.items()):
-                add("error", f"{name}: usage must be an object of label: pattern, not {usage!r}")
-                problems += 1
-            else:
-                for label, pattern in usage.items():
-                    try:
-                        if re.compile(pattern).groups < 1:
-                            add("error", f"{name}: usage.{label} needs one (group) that captures the figure")
-                            problems += 1
-                    except re.error as err:
-                        add("error", f"{name}: usage.{label}: bad pattern: {err}")
-                        problems += 1
+        if spec.get("session") and not spec.get("cmd_resume"):
+            add("warn", f"{name}: has a session pattern but no cmd_resume, so sessions are saved and never resumed")
         timeout = spec.get("timeout")
-        if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
-            add("error", f"{name}: timeout must be a number of seconds above 0, not {timeout!r}")
-            problems += 1
         if not problems:
             stdin = [key for key in COMMAND_KEYS if spec.get(key) and not any("{prompt}" in w for w in spec[key])]
             add("ok", f"{name}: {'read and edit' if spec.get('cmd_edit') else 'read only'}, "

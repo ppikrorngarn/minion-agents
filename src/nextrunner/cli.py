@@ -9,7 +9,8 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .agents import COOLDOWN_MIN, is_up, load_agents, load_roots, outside_roots, set_down, set_up
+from .agents import COOLDOWN_MIN, is_up, outside_roots, set_down, set_up
+from .config import ConfigError, load_config
 import re
 
 from .board import ME, add, approve, beat, cancel, claim, claim_next, done, fan_out, note, release, reopen, siblings
@@ -202,6 +203,8 @@ def main(argv=None):
     conn = connect()
     try:
         run(a, conn)
+    except ConfigError as err:
+        sys.exit(str(err))  # a bad agents.json is refused with its message, not a crash
     finally:
         conn.close()  # now, not whenever the garbage collector gets to it: Windows cannot delete an open board
 
@@ -217,7 +220,9 @@ def run(a, conn):
         need(a.follow is None or get(conn, a.follow), f"no task {a.follow}")
         folder = a.cwd or (get(conn, a.follow)["cwd"] if a.follow else None)
         if a.edit or a.commit:
-            need(not outside_roots(folder, load_roots()), outside_roots(folder, load_roots()))
+            roots = load_config().roots if paths.agents_file().exists() else []  # no file yet: any folder goes
+            why = outside_roots(folder, roots)
+            need(not why, why)
         if a.run and (a.edit or a.commit):
             # An agent asked for an edit task: hold it for a person, and keep it to the folder the agent was given.
             own = get(conn, a.run)
@@ -294,7 +299,7 @@ def run(a, conn):
         need(approve(conn, a.id, a.by), f"{a.id} is not held")
         print(f"approved {a.id}; the next dispatch may run it")
     elif a.cmd == "agents":
-        for name, spec in load_agents().items():
+        for name, spec in load_config().agents.items():
             row = conn.execute("SELECT * FROM agents WHERE name = ?", (name,)).fetchone()
             state = "up" if is_up(conn, name) else f"down until {stamp(row['down_until'])}  {row['reason']}"
             print(f"{name:<10} {'read+edit' if spec.get('cmd_edit') else 'read only':<10} "

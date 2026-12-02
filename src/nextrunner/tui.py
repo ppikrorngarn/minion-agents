@@ -20,8 +20,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, Markdown, Select, Static
 
 from . import paths
-from .agents import is_up, load_agents, set_down, set_up
+from .agents import is_up, set_down, set_up
 from .board import approve, cancel, reopen
+from .config import ConfigError, load_config
 from .db import get
 from .dispatcher import self_command
 from .forms import add_from_answers
@@ -320,8 +321,11 @@ def counts_line(rows, show_all):
     return line if line.plain else Text("board is empty", style="dim")
 
 
-def agents_line(status):
-    """One chip per agent: up with its runs against its limit, or resting with the time left."""
+def agents_line(status, problem=""):
+    """One chip per agent: up with its runs against its limit, or resting with the time left.
+
+    With no agents, `problem` says why (a missing file, or what is wrong with it), not a guess.
+    """
     line = Text("agents  ", style="dim")
     for a in status:
         if a["up"]:
@@ -329,7 +333,7 @@ def agents_line(status):
             line.append(f"{a['running']}/{a['parallel']}   ", style="dim")
         else:
             line.append(f"◌ {a['name']} resting {a['left']}   ", style="yellow")
-    return line if status else Text("agents  none: agents.json is missing (run nextrunner init)", style="dim")
+    return line if status else Text(f"agents  {problem or 'none: agents.json is missing (run nextrunner init)'}", style="dim")
 
 
 def events_table(conn, task_id, limit=12, cut=300):
@@ -390,6 +394,7 @@ class BoardApp(App):
         self.conn, self.stale_min, self.every = conn, stale_min, every
         self.selected, self.show_all, self.proc = None, False, None
         self.filter, self.states = "", None
+        self._agents, self._agents_key, self.agents_problem = {}, None, ""
 
     # ---- layout ----------------------------------------------------------
 
@@ -453,10 +458,22 @@ class BoardApp(App):
     # ---- the board -------------------------------------------------------
 
     def agents(self):
+        """The agents from agents.json, read again only when the file changes (its mtime), not on every refresh.
+
+        A missing or bad file gives no agents; agents_problem holds the message for the top line.
+        """
+        path = paths.agents_file()
         try:
-            return load_agents()
-        except SystemExit:
-            return {}
+            key = (str(path), path.stat().st_mtime)
+        except OSError:
+            key = (str(path), None)
+        if key != self._agents_key:
+            self._agents_key = key
+            try:
+                self._agents, self.agents_problem = load_config().agents, ""
+            except ConfigError as err:
+                self._agents, self.agents_problem = {}, str(err)
+        return self._agents
 
     @property
     def dispatching(self):
@@ -498,7 +515,7 @@ class BoardApp(App):
             title.append_text(chip(f"filter: {self.filter} ({len(rows)}/{len(all_rows)})", "filter"))
         self.query_one("#title").update(title)
         self.query_one("#chips").update(counts_line(all_rows, self.show_all))
-        self.query_one("#agents").update(agents_line(agent_status(self.conn, self.agents(), all_rows)))
+        self.query_one("#agents").update(agents_line(agent_status(self.conn, self.agents(), all_rows), self.agents_problem))
         self.show_detail()
 
     def announce_changes(self, rows):
@@ -644,7 +661,7 @@ class BoardApp(App):
     def action_pause(self):
         agents = self.agents()
         if not agents:
-            self.say("no agents: agents.json is missing")
+            self.say(self.agents_problem or "no agents: agents.json is missing")
             return
 
         def finish(answer):

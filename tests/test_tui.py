@@ -428,6 +428,30 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIn("nextrunner init", text_of(app.query_one("#agents")))
 
+    async def test_a_bad_agents_file_shows_the_problem_not_missing(self):
+        (Path(self.tmp.name) / "agents.json").write_text('{"alpha": {"cmd": ["x"], "parallel": "2"}}')
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            line = text_of(app.query_one("#agents"))
+            self.assertIn("parallel must be a whole number", line)
+            self.assertNotIn("missing", line)
+
+    async def test_agents_are_read_again_only_when_the_file_changes(self):
+        app = self.app()
+        with mock.patch.object(tui, "load_config", wraps=tui.load_config) as load:
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
+                app.refresh_board()
+                app.refresh_board()
+                await pilot.pause()
+                self.assertEqual(load.call_count, 1)  # the refreshes reuse the file as it was
+                (Path(self.tmp.name) / "agents.json").write_text(json.dumps({"gamma": {"cmd": ["z"]}}))
+                app.refresh_board()
+                await pilot.pause()
+                self.assertEqual(load.call_count, 2)
+                self.assertIn("gamma", text_of(app.query_one("#agents")))
+
 
 if __name__ == "__main__":
     unittest.main()

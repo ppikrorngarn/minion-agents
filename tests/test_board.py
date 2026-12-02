@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from nextrunner import agents, board, cli, db, dispatcher, forms, runner, view
+from nextrunner import agents, board, cli, config, db, dispatcher, forms, runner, view
 
 PY = sys.executable
 OK = {"cmd": [PY, "-c", "print('reply from a working agent')"]}
@@ -963,7 +963,7 @@ class HooksTest(Base):
         (home / "agents.json").write_text(json.dumps({
             "$lists": {"fields": cmd[4:]}, "$hooks": {"done": cmd[:4] + ["@fields"]}, "alpha": OK}))
         with mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": str(home)}):
-            self.assertEqual(agents.load_hooks(), {"done": cmd})
+            self.assertEqual(config.load_config().hooks, {"done": cmd})
             t = board.add(self.conn, "from file", to="alpha")
             dispatcher.dispatch(self.conn, timeout=30, say=lambda l: None)
         self.assertTrue(path.read_text().startswith(f"done | {t} | alpha | from file"))
@@ -1508,6 +1508,42 @@ class RootsTest(Base):
         self.dispatch({"alpha": self.EDITOR})  # agents given by hand: no roots
         self.assertEqual(self.status(t), "done")
         self.assertIsNone(agents.outside_roots(str(self.outside), []))
+
+
+class ConfigFileTest(Base):
+    """dispatch and the CLI read agents.json through config.load_config: a bad file is refused with a message."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = Path(self.tmp.name) / "agents.json"
+        patcher = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(self.path)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_dispatch_refuses_a_bad_file_instead_of_crashing(self):
+        t = board.add(self.conn, "x", to="alpha")
+        cases = (({"alpha": {}}, 'needs a "cmd" list'),
+                 ({"alpha": "not an object"}, 'needs a "cmd" list'),
+                 ({"alpha": {"cmd": [PY, "-c", "pass"], "parallel": "2"}}, "parallel must be a whole number"),
+                 ({"alpha": {"cmd": [PY, "-c", "pass"], "timeout": "600"}}, "timeout must be a number"))
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.path.write_text(json.dumps(raw))
+                with self.assertRaises(config.ConfigError) as stop:
+                    dispatcher.dispatch(self.conn, timeout=30, say=lambda l: None)
+                self.assertIn(expected, str(stop.exception))
+        self.assertEqual(self.status(t), "ready")  # nothing ran and nothing was claimed
+
+    def test_the_cli_turns_a_bad_file_into_an_exit_message(self):
+        self.path.write_text(json.dumps({"alpha": {"cmd": [PY, "-c", "pass"], "parallel": "2"}}))
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["agents"])
+        self.assertIn("parallel must be a whole number", str(stop.exception))
+
+    def test_add_edit_without_an_agents_file_still_works(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["add", "x", "--edit", "--cwd", self.tmp.name])  # no file yet: any folder goes
+        self.assertTrue(out.getvalue().strip())
 
 
 class WatchTest(Base):
