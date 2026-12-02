@@ -1,0 +1,740 @@
+"""The dispatcher: routing, rests, failover, jobs, parallel runs, hooks, timeouts and roots."""
+import contextlib
+import io
+import json
+import os
+import sqlite3
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+from nextrunner import agents, board, cli, config, db, dispatcher, forms, limits, routing
+from tests.support import BROKEN, ECHO, LIMITED, OK, PY, Base
+
+
+class DispatchTest(Base):
+    def test_reply_is_recorded_word_for_word(self):
+        t = board.add(self.conn, "say something")
+        self.dispatch({"beta": OK})
+        task = db.get(self.conn, t)
+        self.assertEqual((task["status"], task["claimed_by"], task["result"]), ("done", "beta", "reply from a working agent"))
+
+    def test_out_of_tokens_reroutes_and_rests_the_agent(self):
+        t = board.add(self.conn, "survive a limit")
+        self.dispatch({"alpha": LIMITED, "beta": OK})
+        self.assertEqual((self.status(t), db.get(self.conn, t)["claimed_by"]), ("done", "beta"))
+        self.assertIn(("alpha", "limited"), self.kinds(t))
+        self.assertFalse(routing.is_up(self.conn, "alpha"))
+        self.assertEqual(db.get(self.conn, t)["attempts"], 0)  # a limit is not the task's fault
+        # While alpha rests, new work goes straight to beta without trying alpha.
+        t2 = board.add(self.conn, "next task")
+        self.dispatch({"alpha": LIMITED, "beta": OK})
+        self.assertEqual(self.kinds(t2), [("human", "created"), ("beta", "claimed"), ("beta", "run"), ("beta", "done")])
+
+    def test_next_agent_sees_what_the_last_one_left(self):
+        t = board.add(self.conn, "handoff")
+        board.note(self.conn, t, "human", "the branch is fix/login")
+        self.dispatch({"alpha": BROKEN, "beta": ECHO})
+        prompt = db.get(self.conn, t)["result"]
+        self.assertIn("- human (note): the branch is fix/login", prompt)
+        self.assertIn("- alpha (failed): segfault in tool", prompt)
+
+    def test_strict_task_waits_for_its_agent(self):
+        t = board.add(self.conn, "needs a tool only alpha has", to="alpha", strict=True)
+        self.dispatch({"alpha": LIMITED, "beta": OK})
+        self.assertEqual(self.status(t), "ready")
+        self.assertNotIn("beta", [agent for agent, _ in self.kinds(t)])
+
+    def test_strict_task_blocks_after_max_attempts(self):
+        t = board.add(self.conn, "always breaks", to="alpha", strict=True)
+        self.dispatch({"alpha": BROKEN, "beta": OK})
+        task = db.get(self.conn, t)
+        self.assertEqual((task["status"], task["attempts"]), ("blocked", limits.MAX_ATTEMPTS))
+
+    def test_task_blocks_when_every_agent_fails_then_reopens(self):
+        t = board.add(self.conn, "nobody can do this")
+        self.dispatch({"alpha": BROKEN, "beta": BROKEN})
+        self.assertEqual(self.status(t), "blocked")
+        self.assertTrue(board.reopen(self.conn, t))
+        self.dispatch({"alpha": BROKEN, "beta": OK})
+        self.assertEqual((self.status(t), db.get(self.conn, t)["claimed_by"]), ("done", "beta"))
+
+    def test_all_agents_resting_leaves_task_waiting(self):
+        t = board.add(self.conn, "everyone is out of tokens")
+        self.dispatch({"alpha": LIMITED, "beta": LIMITED})
+        self.assertEqual(self.status(t), "ready")
+
+    def test_lane_without_a_starter_is_left_for_pulling(self):
+        t = board.add(self.conn, "do this in a desktop app", to="desktop")
+        self.dispatch({"beta": OK})
+        self.assertEqual(self.kinds(t), [("human", "created")])
+        self.assertEqual(board.claim_next(self.conn, "desktop")[0], t)
+
+    def test_dead_agents_task_is_picked_up(self):
+        t = board.add(self.conn, "claimed, then the agent vanished")
+        board.claim(self.conn, t, "alpha", ttl=0.1)
+        time.sleep(0.2)
+        self.dispatch({"beta": OK})
+        self.assertEqual((self.status(t), db.get(self.conn, t)["claimed_by"]), ("done", "beta"))
+
+    def test_result_is_dropped_when_claim_is_lost(self):
+        t = board.add(self.conn, "claim taken over while the agent runs")
+        # The agent's run ends with its claim replaced by a newer one.
+        retaken = {"cmd": [PY, "-c", "import sqlite3, sys; c = sqlite3.connect(sys.argv[1] + '/board.db'); "
+                           "c.execute(\"UPDATE tasks SET claim_token = 'newer'\"); c.commit(); print('late reply')",
+                           "{board}"]}
+        said = []
+        dispatcher.dispatch(self.conn, agents={"alpha": retaken}, timeout=30, say=said.append)
+        self.assertIn(f"{t} result from alpha was dropped: the claim was lost", said)
+        self.assertEqual(self.status(t), "running")
+        self.assertIsNone(db.get(self.conn, t)["result"])
+
+    def test_missing_program_counts_as_failure(self):
+        t = board.add(self.conn, "agent not installed")
+        self.dispatch({"ghost": {"cmd": ["no-such-agent-binary", "{prompt}"]}, "beta": OK})
+        self.assertEqual(db.get(self.conn, t)["claimed_by"], "beta")
+
+    def test_limit_inside_a_json_error_reply_rests_the_agent(self):
+        # A CLI with JSON output reports its limit in the result field of an error reply.
+        # dict() rather than {...}: commands go through str.format, so braces are placeholders.
+        script = ("import json; print(json.dumps(dict(is_error=True, "
+                  "result=\"You've hit your session limit \\u00b7 resets 11pm (UTC)\")))")
+        limited = {"cmd": [PY, "-c", script], "reply": "json:result"}
+        t = board.add(self.conn, "limit reported as JSON")
+        self.dispatch({"alpha": limited, "beta": OK})
+        self.assertIn(("alpha", "limited"), self.kinds(t))
+        self.assertEqual(db.get(self.conn, t)["attempts"], 0)
+
+    def test_limit_on_stdout_is_found_when_stderr_has_other_noise(self):
+        # Seen with a real CLI: stderr says "Reading additional input from stdin..." while the
+        # capacity error is a JSON event on stdout. Looking only at stderr counted it as a failed attempt.
+        # dict() rather than {...}: commands go through str.format, so braces are placeholders.
+        script = ("import sys, json; sys.stderr.write('Reading additional input from stdin...\\n'); "
+                  "print(json.dumps(dict(type='turn.failed', error=dict("
+                  "message='Selected model is at capacity. Please try a different model.')))); sys.exit(1)")
+        t = board.add(self.conn, "capacity error on stdout")
+        self.dispatch({"alpha": {"cmd": [PY, "-c", script]}, "beta": OK})
+        self.assertIn(("alpha", "limited"), self.kinds(t))
+        self.assertNotIn(("alpha", "failed"), self.kinds(t))
+        self.assertEqual(db.get(self.conn, t)["attempts"], 0)
+        self.assertFalse(routing.is_up(self.conn, "alpha"))
+
+    def flaky_agent(self, failures, message="Selected model is at capacity. Please try a different model."):
+        """An agent that prints `message` and fails the first `failures` times, then answers."""
+        counter = Path(self.tmp.name) / "hits"
+        script = (f"import sys, pathlib; p = pathlib.Path({str(counter)!r}); n = int(p.read_text() or 0) if p.exists() else 0; "
+                  f"p.write_text(str(n + 1)); "
+                  f"sys.exit({message!r}) if n < {failures} else print('answer after', n, 'busy errors')")
+        return {"cmd": [PY, "-c", script]}
+
+    def test_busy_agent_is_retried_in_the_same_pass(self):
+        # The only agent that may take a strict task is at capacity once; the pass rests it briefly,
+        # waits for the rest to end, and runs it again. No attempt is counted and nobody rests for long.
+        t = board.add(self.conn, "strict review", to="alpha", strict=True)
+        naps = []
+
+        def nap(seconds):  # stands in for time.sleep: the rest is over when the pass looks again
+            naps.append(seconds)
+            routing.set_up(self.conn, "alpha")
+        dispatcher.dispatch(self.conn, agents={"alpha": self.flaky_agent(1)}, timeout=30, say=lambda l: None, sleep=nap)
+        self.assertEqual(self.status(t), "done")
+        self.assertEqual(db.get(self.conn, t)["result"], "answer after 1 busy errors")
+        self.assertEqual(db.get(self.conn, t)["attempts"], 0)
+        self.assertEqual(len(naps), 1)
+        self.assertLessEqual(naps[0], limits.TRANSIENT_MIN * 60 + 1)
+        self.assertEqual([k for a, k in self.kinds(t) if a == "alpha"], ["claimed", "run", "limited", "claimed", "run", "done"])
+
+    def test_busy_error_reroutes_a_task_for_anyone_and_rests_briefly(self):
+        t = board.add(self.conn, "anyone may take this")
+        before = db.now()
+        self.dispatch({"alpha": self.flaky_agent(5), "beta": OK})
+        self.assertEqual((self.status(t), db.get(self.conn, t)["claimed_by"]), ("done", "beta"))
+        row = self.conn.execute("SELECT down_until, reason FROM agents WHERE name = 'alpha'").fetchone()
+        self.assertLessEqual(row["down_until"] - before, limits.TRANSIENT_MIN * 60 + 5)
+        self.assertEqual(row["reason"], "Selected model is at capacity. Please try a different model.")
+
+    def test_three_busy_errors_in_a_pass_count_as_a_real_limit(self):
+        t = board.add(self.conn, "always busy", to="alpha", strict=True)
+        before = db.now()
+        said = []
+        dispatcher.dispatch(self.conn, agents={"alpha": self.flaky_agent(9)}, timeout=30, say=said.append,
+                            sleep=lambda s: routing.set_up(self.conn, "alpha"))
+        self.assertEqual(self.status(t), "ready")
+        self.assertEqual(db.get(self.conn, t)["attempts"], 0)
+        self.assertEqual(self.kinds(t).count(("alpha", "limited")), limits.TRANSIENT_HITS)
+        row = self.conn.execute("SELECT down_until FROM agents WHERE name = 'alpha'").fetchone()
+        self.assertGreater(row["down_until"] - before, limits.COOLDOWN_MIN * 60 - 5)
+        self.assertTrue(any("waiting" in line and "run dispatch again" in line for line in said), said)
+
+    def test_quota_error_leaves_the_task_for_the_next_pass(self):
+        t = board.add(self.conn, "out of credits", to="alpha", strict=True)
+        said, naps = [], []
+        dispatcher.dispatch(self.conn, agents={"alpha": LIMITED}, timeout=30, say=said.append, sleep=naps.append)
+        self.assertEqual(self.status(t), "ready")
+        self.assertEqual(naps, [])  # half an hour is not waited on inside a pass
+        self.assertTrue(any("resting until" in line and "usage limit" in line for line in said), said)
+        self.assertEqual(self.conn.execute("SELECT reason FROM agents WHERE name = 'alpha'").fetchone()["reason"],
+                         "You've hit your usage limit. Try again at 5pm.")
+
+    def test_a_failure_with_no_limit_text_still_counts(self):
+        script = "import sys; sys.stderr.write('noise\\n'); print('segfault in tool'); sys.exit(1)"
+        t = board.add(self.conn, "plain failure")
+        self.dispatch({"alpha": {"cmd": [PY, "-c", script]}, "beta": OK})
+        self.assertIn(("alpha", "failed"), self.kinds(t))
+        self.assertTrue(routing.is_up(self.conn, "alpha"))
+        failure = [e["text"] for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'failed'", (t,))][0]
+        self.assertEqual(failure, "noise\nsegfault in tool")
+
+    def test_blocked_event_and_hook_skip_a_task_claimed_by_hand(self):
+        # The block UPDATE is guarded by CLAIMABLE. A person takes the task between the pass looking
+        # at it and the write, so no row changes: it stays running, with no blocked event, line or hook.
+        t = board.add(self.conn, "claimed in between", to="alpha", strict=True)
+        hook_path = Path(self.tmp.name) / "blocked.log"
+        hook = [PY, "-c", "import sys; open(sys.argv[1], 'a').write('fired')", str(hook_path)]
+        real, said = dispatcher.pick_agent, []
+
+        def pick(conn, task, agents, busy=()):
+            agent, why = real(conn, task, agents, busy)
+            if agent is None and why and why.startswith("blocked"):
+                board.claim(conn, task["id"], "human", steal=True)  # taken by hand just before the block
+            return agent, why
+
+        with mock.patch("nextrunner.dispatcher.pick_agent", pick):
+            dispatcher.dispatch(self.conn, agents={"alpha": BROKEN}, timeout=30, say=said.append,
+                                hooks={"blocked": hook})
+        self.assertEqual((self.status(t), db.get(self.conn, t)["claimed_by"]), ("running", "human"))
+        self.assertNotIn(("dispatcher", "blocked"), self.kinds(t))
+        self.assertFalse(hook_path.exists())
+        self.assertFalse(any("blocked" in line for line in said), said)
+
+
+class LimitTextTest(unittest.TestCase):
+    """LIMIT_RE against text real agent CLIs print. Product names and URLs are replaced."""
+
+    # Usage limits, credits and expired logins: the agent should rest.
+    RESTING = [
+        "You've hit your usage limit. Upgrade to Pro (https://example.com/pro), visit "
+        "https://example.com/usage to purchase more credits or try again at 1:26 AM.",
+        "You're out of credits. Your workspace is out of credits. Add credits to continue.",
+        "Usage limit reached. You've reached your usage limit. Increase your limits to continue.",
+        "Quota exceeded. Check your plan and billing details.",
+        "Selected model is at capacity. Please try a different model.",
+        "Your access token could not be refreshed because your refresh token has expired. "
+        "Please log out and sign in again.",
+        "no credentials were found. Run agent login or provide an API key through a supported auth env var.",
+        "You've hit your session limit \u00b7 resets 11pm (UTC)",
+        "You've hit your weekly limit \u00b7 resets Oct 9, 5pm (UTC)",
+        "You've hit your team's shared budget. Switch to another model to continue this chat.",
+        "You're out of usage credits. /model to switch models.",
+        "You're out of extra usage",
+        "Credit balance is too low",
+        "Failed to authenticate: OAuth session expired and could not be refreshed",
+        "Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.",
+        "Not logged in \u00b7 Run /login",
+        "API call failed after 3 retries: HTTP 429: Service capacity or quota was reached. "
+        "Slow down and retry shortly.",
+        "API call failed after 3 retries: HTTP 429: Your token-plan 1-week quota has been exhausted.",
+        "Billing or credits exhausted: HTTP 402: Insufficient available credits for this inference request.",
+        "HTTP 401: Your API key is invalid, blocked or out of funds.",
+        "HTTP 401: Invalid API key.",
+    ]
+
+    # Ordinary failures: these count against the task.
+    FAILING = [
+        "segfault in tool",
+        "timed out after 600s",
+        "exit code 1",
+        "API call failed after 3 retries: Connection error.",
+        "Could not start command 'agent'. Install the CLI or set its path.",
+        "agent -z: no final response was produced; treating the run as failed.",
+        "Traceback (most recent call last):\n  File \"main.py\", line 3\nSyntaxError: invalid syntax",
+        "fatal: not a git repository (or any of the parent directories): .git",
+        "error: unknown option '--fast'",
+        "Error: ENOENT: no such file or directory, open 'login.py'",
+        "tests failed: 2 of 30, see test_session.py",
+    ]
+
+    # Busy, not empty: the agent rests a couple of minutes and the pass comes back to it.
+    TRANSIENT = [
+        "Selected model is at capacity. Please try a different model.",
+        "API call failed after 3 retries: HTTP 429: Service capacity or quota was reached. "
+        "Slow down and retry shortly.",
+        "API Error: 529 Overloaded",
+        "The service is temporarily unavailable. Please try again later.",
+    ]
+
+    def test_limit_and_login_messages_match(self):
+        for text in self.RESTING:
+            with self.subTest(text=text):
+                self.assertRegex(text, limits.LIMIT_RE)
+                self.assertIn(limits.classify(text), ("limited", "transient"))
+
+    def test_ordinary_failures_do_not_match(self):
+        for text in self.FAILING:
+            with self.subTest(text=text):
+                self.assertNotRegex(text, limits.LIMIT_RE)
+                self.assertIsNone(limits.classify(text))
+
+    def test_busy_errors_are_transient(self):
+        for text in self.TRANSIENT:
+            with self.subTest(text=text):
+                self.assertEqual(limits.classify(text), "transient")
+
+    def test_quota_and_login_errors_are_not_transient(self):
+        hard = [t for t in self.RESTING if t not in self.TRANSIENT]
+        self.assertTrue(hard)
+        for text in hard:
+            with self.subTest(text=text):
+                self.assertEqual(limits.classify(text), "limited")
+
+    def test_reason_is_the_matching_line(self):
+        text = "Reading additional input from stdin...\n" + "diff --git a/x b/x\n" * 50 + \
+               '{"type":"turn.failed","error":{"message":"Selected model is at capacity."}}'
+        self.assertEqual(limits.limit_reason(text), '{"type":"turn.failed","error":{"message":"Selected model is at capacity."}}')
+        self.assertEqual(limits.limit_reason("x" * 500 + " quota"), ("x" * 500 + " quota")[:200])
+
+
+class EditLevelTest(Base):
+    READER = {"cmd": [PY, "-c", "print('ran the read command')"]}
+    EDITOR = {"cmd": [PY, "-c", "print('ran the read command')"],
+              "cmd_edit": [PY, "-c", "print('ran the edit command')"]}
+
+    def result(self, task_id):
+        task = db.get(self.conn, task_id)
+        return task["status"], task["claimed_by"], task["result"]
+
+    def test_task_is_read_only_unless_added_with_edit(self):
+        read = board.add(self.conn, "look at the code")
+        edit = board.add(self.conn, "fix the code", edit=True)
+        self.dispatch({"alpha": self.EDITOR})
+        self.assertEqual(self.result(read), ("done", "alpha", "ran the read command"))
+        self.assertEqual(self.result(edit), ("done", "alpha", "ran the edit command"))
+
+    def test_edit_task_skips_agents_without_an_edit_command(self):
+        t = board.add(self.conn, "fix the code", to="alpha", edit=True)
+        self.dispatch({"alpha": self.READER, "beta": self.EDITOR})
+        self.assertEqual(self.result(t), ("done", "beta", "ran the edit command"))
+        self.assertNotIn("alpha", [agent for agent, _ in self.kinds(t)])
+
+    def test_edit_task_blocks_when_nobody_may_edit(self):
+        t = board.add(self.conn, "fix the code", edit=True)
+        strict = board.add(self.conn, "fix it, alpha only", to="alpha", strict=True, edit=True)
+        self.dispatch({"alpha": self.READER, "beta": self.READER})
+        for task_id in (t, strict):
+            self.assertEqual(self.status(task_id), "blocked")
+            reason = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'blocked'", (task_id,)).fetchone()
+            self.assertIn("edit", reason["text"])
+
+    def test_prompt_states_the_level_and_placeholders_are_filled(self):
+        folder = Path(self.tmp.name)
+        show = {"cmd": [PY, "-c", "import sys; print(sys.argv[1]); print('board=' + sys.argv[2])", "{prompt}", "{board}"]}
+        show["cmd_edit"] = show["cmd"]
+        read = board.add(self.conn, "look")
+        edit = board.add(self.conn, "change", edit=True, cwd=str(folder))
+        self.dispatch({"alpha": show})
+        self.assertIn("This task is read-only.", db.get(self.conn, read)["result"])
+        self.assertIn(f"You may change files inside {folder}.", db.get(self.conn, edit)["result"])
+        board_arg = db.get(self.conn, edit)["result"].rsplit("board=", 1)[1]
+        self.assertEqual(Path(board_arg).resolve(), folder.resolve())  # Windows may name it by its 8.3 short path
+
+    def test_board_made_before_edit_levels_still_opens(self):
+        old_path = str(Path(self.tmp.name) / "old.db")
+        old = db.connect(old_path)
+        old.execute("ALTER TABLE tasks DROP COLUMN edit")
+        old.execute("PRAGMA user_version = 0")  # a board made before --edit predates schema versions
+        old.close()
+        conn = db.connect(old_path)
+        self.addCleanup(conn.close)
+        t = board.add(conn, "added after the upgrade")
+        self.assertEqual(db.get(conn, t)["edit"], 0)
+
+
+def meets(me, other):
+    """An agent that marks it started, then waits for `other` to start too. Fails if run alone."""
+    code = ("import os, sys, time; d = sys.argv[1]; open(os.path.join(d, sys.argv[2]), 'w').close(); "
+            "end = time.time() + 3\n"
+            "while not os.path.exists(os.path.join(d, sys.argv[3])):\n"
+            "    time.sleep(0.02)\n"
+            "    if time.time() > end: sys.exit('ran alone')\n"
+            "print('met ' + sys.argv[3])")
+    return {"cmd": [PY, "-c", code, "{board}", me, other]}
+
+
+def solo(name):
+    """Holds a lock file named after the agent for a moment; a second run of it at the same time fails."""
+    code = ("import os, sys, time; p = os.path.join(sys.argv[1], sys.argv[2] + '.lock')\n"
+            "try: fd = os.open(p, os.O_CREAT | os.O_EXCL)\n"
+            "except FileExistsError: sys.exit('two runs at once')\n"
+            "time.sleep(0.3); os.close(fd); os.remove(p); print('ran alone')")
+    return {"cmd": [PY, "-c", code, "{board}", name]}
+
+
+class JobsTest(Base):
+    def run_jobs(self, agents, jobs):
+        said = []
+        dispatcher.dispatch(self.conn, agents=agents, timeout=30, say=said.append, jobs=jobs)
+        return said
+
+    def test_two_agents_run_at_the_same_time(self):
+        a = board.add(self.conn, "first", to="alpha")
+        b = board.add(self.conn, "second", to="beta")
+        self.run_jobs({"alpha": meets("a", "b"), "beta": meets("b", "a")}, jobs=2)
+        self.assertEqual(db.get(self.conn, a)["result"], "met b")
+        self.assertEqual(db.get(self.conn, b)["result"], "met a")
+
+    def test_one_job_still_runs_one_at_a_time(self):
+        a = board.add(self.conn, "first", to="alpha")
+        board.add(self.conn, "second", to="beta")
+        # alpha waits for beta, which cannot start until alpha ends, so alpha fails and beta takes it.
+        agents = {"alpha": meets("a", "b"), "beta": OK}
+        start = time.time()
+        self.run_jobs(agents, jobs=1)
+        self.assertIn(("alpha", "failed"), self.kinds(a))
+        self.assertGreater(time.time() - start, 2.5)
+
+    def test_same_agent_never_runs_twice_at_once(self):
+        ids = [board.add(self.conn, f"task {i}") for i in range(3)]
+        self.run_jobs({"alpha": solo("alpha")}, jobs=3)
+        for t in ids:
+            self.assertEqual((self.status(t), db.get(self.conn, t)["result"]), ("done", "ran alone"))
+
+    def test_task_for_a_busy_agent_waits_instead_of_rerouting(self):
+        first = board.add(self.conn, "for anyone")
+        second = board.add(self.conn, "for alpha", to="alpha")
+        self.run_jobs({"alpha": solo("alpha"), "beta": OK}, jobs=2)
+        self.assertEqual(db.get(self.conn, first)["claimed_by"], "alpha")
+        self.assertEqual(db.get(self.conn, second)["claimed_by"], "alpha")
+        self.assertNotIn("beta", [agent for agent, _ in self.kinds(second)])
+
+    def test_task_for_anyone_goes_to_a_free_agent(self):
+        ids = [board.add(self.conn, f"task {i}") for i in range(2)]
+        self.run_jobs({"alpha": solo("alpha"), "beta": solo("beta")}, jobs=2)
+        self.assertEqual({db.get(self.conn, t)["claimed_by"] for t in ids}, {"alpha", "beta"})
+
+    def test_limits_and_failures_still_reroute_with_jobs(self):
+        limited = board.add(self.conn, "survive a limit", to="alpha")
+        broken = board.add(self.conn, "survive a crash", to="gamma")
+        # alpha rests and gamma fails, so both tasks end with beta.
+        self.run_jobs({"alpha": LIMITED, "beta": OK, "gamma": BROKEN}, jobs=3)
+        for t in (limited, broken):
+            self.assertEqual((self.status(t), db.get(self.conn, t)["claimed_by"]), ("done", "beta"))
+            # A limit never counts as an attempt; each failure counts once. Which free agent
+            # takes the limited task first depends on timing, so count failures instead of assuming.
+            failures = sum(kind == "failed" for _, kind in self.kinds(t))
+            self.assertEqual(db.get(self.conn, t)["attempts"], failures)
+        self.assertFalse(routing.is_up(self.conn, "alpha"))
+        self.assertIn(("alpha", "limited"), self.kinds(limited))
+        self.assertIn(("gamma", "failed"), self.kinds(broken))
+
+    def test_strict_task_blocks_after_max_attempts_with_jobs(self):
+        t = board.add(self.conn, "always breaks", to="alpha", strict=True)
+        other = board.add(self.conn, "fine")
+        self.run_jobs({"alpha": BROKEN, "beta": OK}, jobs=2)
+        self.assertEqual((self.status(t), db.get(self.conn, t)["attempts"]), ("blocked", limits.MAX_ATTEMPTS))
+        self.assertEqual(self.status(other), "done")
+
+    def test_lost_claim_is_still_dropped_with_jobs(self):
+        t = board.add(self.conn, "claim taken over while the agent runs")
+        retaken = {"cmd": [PY, "-c", "import sqlite3, sys; c = sqlite3.connect(sys.argv[1] + '/board.db'); "
+                           "c.execute(\"UPDATE tasks SET claim_token = 'newer'\"); c.commit(); print('late reply')",
+                           "{board}"]}
+        said = self.run_jobs({"alpha": retaken, "beta": OK}, jobs=2)
+        self.assertIn(f"{t} result from alpha was dropped: the claim was lost", said)
+        self.assertIsNone(db.get(self.conn, t)["result"])
+
+    def test_a_locked_board_does_not_drop_the_other_runs_results(self):
+        # One run's board write hits a locked file (sqlite3.OperationalError). The pass says so and
+        # carries on: the other run's result is still recorded, and the locked task keeps its claim.
+        a = board.add(self.conn, "write fails", to="alpha")
+        b = board.add(self.conn, "write succeeds", to="beta")
+        real_done = dispatcher.done
+
+        def done(conn, task_id, agent, result, token=None):
+            if task_id == a:
+                raise sqlite3.OperationalError("database is locked")
+            return real_done(conn, task_id, agent, result, token)
+
+        with mock.patch("nextrunner.dispatcher.done", done):
+            said = self.run_jobs({"alpha": OK, "beta": OK}, jobs=2)
+        self.assertEqual((self.status(b), db.get(self.conn, b)["result"]), ("done", "reply from a working agent"))
+        self.assertEqual(self.status(a), "running")
+        self.assertTrue(any("board write failed" in line for line in said), said)
+
+    def test_jobs_below_one_is_refused(self):
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["dispatch", "--jobs", "0"])
+
+    def test_loop_must_be_a_number_of_seconds_above_0(self):
+        for loop in ("0", "-5", "nan", "inf"):
+            err = io.StringIO()
+            with self.subTest(loop=loop), mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), \
+                    self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(err):
+                cli.main(["dispatch", "--loop", loop])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("--loop must be", err.getvalue())
+
+
+class HooksTest(Base):
+    """$hooks in agents.json: a command per outcome, run after the board is written."""
+
+    def hook(self, kind):
+        """A hook that appends 'kind id agent text' to a file. Returns (command, path)."""
+        path = Path(self.tmp.name) / f"{kind}.log"
+        code = "import sys; open(sys.argv[1], 'a').write(' | '.join(sys.argv[2:]) + chr(10))"
+        return [PY, "-c", code, str(path), "{kind}", "{id}", "{agent}", "{title}", "{text}"], path
+
+    def go(self, agents, hooks):
+        dispatcher.dispatch(self.conn, agents=agents, timeout=30, say=lambda l: None, hooks=hooks)
+
+    def test_done_hook_gets_the_fields(self):
+        cmd, path = self.hook("done")
+        t = board.add(self.conn, "finish me", to="alpha")
+        self.go({"alpha": OK}, {"done": cmd})
+        self.assertEqual(path.read_text(), f"done | {t} | alpha | finish me | reply from a working agent\n")
+        self.assertNotIn(("dispatcher", "hook"), self.kinds(t))
+
+    def test_limited_failed_and_blocked_hooks(self):
+        limited, lpath = self.hook("limited")
+        failed, fpath = self.hook("failed")
+        blocked, bpath = self.hook("blocked")
+        hooks = {"limited": limited, "failed": failed, "blocked": blocked}
+        t = board.add(self.conn, "hard one")
+        self.go({"alpha": LIMITED, "beta": OK}, hooks)
+        self.assertEqual(lpath.read_text(), f"limited | {t} | alpha | hard one | You've hit your usage limit. Try again at 5pm.\n")
+        t2 = board.add(self.conn, "doomed", to="beta")
+        self.go({"beta": BROKEN}, hooks)  # the only agent fails it: nobody is left
+        self.assertEqual(fpath.read_text(), f"failed | {t2} | beta | doomed | segfault in tool\n")
+        self.assertEqual(bpath.read_text(), f"blocked | {t2} | beta | doomed | every agent that could take this has failed it\n")
+        self.assertEqual(self.status(t2), "blocked")
+
+    def test_a_failing_hook_is_noted_and_the_task_is_still_done(self):
+        t = board.add(self.conn, "x", to="alpha")
+        self.go({"alpha": OK}, {"done": [PY, "-c", "import sys; sys.exit('hook broke')"]})
+        self.assertEqual(self.status(t), "done")
+        note = [e["text"] for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'hook'", (t,))]
+        self.assertEqual(note, ["done hook: exit code 1: hook broke"])
+        t2 = board.add(self.conn, "y", to="alpha")
+        self.go({"alpha": OK}, {"done": ["/no/such/program", "{id}"]})
+        self.assertEqual(self.status(t2), "done")
+        self.assertTrue(any("done hook" in e["text"] for e in self.conn.execute("SELECT text FROM events WHERE task_id = ?", (t2,))))
+
+    def test_no_hooks_by_default_when_agents_are_given(self):
+        t = board.add(self.conn, "x", to="alpha")
+        self.dispatch({"alpha": OK})
+        self.assertEqual(self.kinds(t), [("human", "created"), ("alpha", "claimed"), ("alpha", "run"), ("alpha", "done")])
+
+    def test_hooks_come_from_agents_json_with_lists(self):
+        cmd, path = self.hook("done")
+        home = Path(self.tmp.name) / "home"; home.mkdir()
+        (home / "agents.json").write_text(json.dumps({
+            "$lists": {"fields": cmd[4:]}, "$hooks": {"done": cmd[:4] + ["@fields"]}, "alpha": OK}))
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": str(home)}):
+            self.assertEqual(config.load_config().hooks, {"done": cmd})
+            t = board.add(self.conn, "from file", to="alpha")
+            dispatcher.dispatch(self.conn, timeout=30, say=lambda l: None)
+        self.assertTrue(path.read_text().startswith(f"done | {t} | alpha | from file"))
+
+
+class TimeoutTest(Base):
+    SLOW = {"cmd": [PY, "-c", "import time; time.sleep(3); print('slow but fine')"]}
+
+    def test_agent_timeout_replaces_the_default(self):
+        t = board.add(self.conn, "slow agent", to="slow", strict=True)
+        dispatcher.dispatch(self.conn, agents={"slow": {**self.SLOW, "timeout": 10}}, timeout=1, say=lambda l: None)
+        self.assertEqual((self.status(t), db.get(self.conn, t)["result"]), ("done", "slow but fine"))
+        claimed = next(e for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'claimed'", (t,)))
+        self.assertEqual(claimed["text"], "for 70s")  # the claim lasts a minute longer than the agent's timeout
+
+    def test_default_applies_without_an_agent_timeout(self):
+        t = board.add(self.conn, "slow agent", to="slow", strict=True)
+        dispatcher.dispatch(self.conn, agents={"slow": self.SLOW}, timeout=1, say=lambda l: None)
+        failed = [e["text"] for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'failed'", (t,))]
+        self.assertEqual(failed[0], "timed out after 1s")
+
+    def test_other_agents_keep_the_default(self):
+        t = board.add(self.conn, "quick agent", to="quick", strict=True)
+        dispatcher.dispatch(self.conn, agents={"slow": {**self.SLOW, "timeout": 10}, "quick": OK}, timeout=5,
+                            say=lambda l: None)
+        claimed = next(e for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'claimed'", (t,)))
+        self.assertEqual(claimed["text"], "for 65s")
+
+    @unittest.skipIf(sys.platform == "win32", "process groups are checked the POSIX way")
+    def test_the_agent_runs_in_its_own_process_group(self):
+        agent = {"cmd": [PY, "-c", "import os; print('own group' if os.getpgrp() == os.getpid() else 'shared group')"]}
+        t = board.add(self.conn, "grouped", to="alpha")
+        self.dispatch({"alpha": agent})
+        self.assertEqual(db.get(self.conn, t)["result"], "own group")
+
+    @unittest.skipIf(sys.platform == "win32", "os.killpg is POSIX")
+    def test_timeout_stops_the_processes_the_agent_started(self):
+        # The agent starts a child that keeps writing to a file, then runs out of time itself.
+        # The child must stop too: the task goes to another agent, working in the same folder.
+        # Its output goes to DEVNULL, so the file's growth is the only sign it is still working.
+        mark = Path(self.tmp.name) / "child.log"
+        child = "import sys, time\nfor _ in range(50):\n    open(sys.argv[1], 'a').write('tick\\n')\n    time.sleep(0.1)"
+        parent = ("import os, subprocess, sys, time\n"
+                  "subprocess.Popen([sys.executable, '-c', sys.argv[2], sys.argv[1]], "
+                  "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                  "end = time.time() + 1.5\n"
+                  "while not os.path.exists(sys.argv[1]) and time.time() < end: time.sleep(0.02)\n"
+                  "time.sleep(5)")
+        agent = {"cmd": [PY, "-c", parent, str(mark), child]}
+        t = board.add(self.conn, "slow with a child", to="alpha", strict=True)
+        dispatcher.dispatch(self.conn, agents={"alpha": agent}, timeout=2, say=lambda l: None)
+        failed = [e["text"] for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'failed'", (t,))]
+        self.assertEqual(failed[0], "timed out after 2s")
+        self.assertTrue(mark.exists())  # the child was working before the timeout
+        time.sleep(0.5)
+        size = mark.stat().st_size
+        time.sleep(0.5)
+        self.assertEqual(mark.stat().st_size, size)  # and stopped when the run timed out
+
+    @unittest.skipIf(sys.platform == "win32", "os.killpg is POSIX")
+    def test_ctrl_c_on_the_dispatcher_stops_the_running_agent(self):
+        # The agents run in their own process groups, so Ctrl+C on the dispatcher
+        # does not reach them by itself: it must stop them before it exits.
+        pidfile = Path(self.tmp.name) / "agent.pid"
+        slow = {"cmd": [PY, "-c", "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(30)",
+                        str(pidfile)]}
+        board.add(self.conn, "first", to="alpha", strict=True)
+        board.add(self.conn, "second", to="beta", strict=True)
+
+        def say(line):
+            if "-> beta" in line:  # alpha was started; wait until its process is really there
+                end = time.time() + 5
+                while not pidfile.exists() and time.time() < end:
+                    time.sleep(0.02)
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            dispatcher.dispatch(self.conn, agents={"alpha": slow, "beta": slow}, timeout=30, jobs=2, say=say)
+        self.assertTrue(pidfile.exists())  # the agent really started before the Ctrl+C
+        pid = int(pidfile.read_text())
+        end = time.time() + 5
+        while time.time() < end:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break  # the agent is gone
+            time.sleep(0.05)
+        else:
+            self.fail(f"agent {pid} is still running after Ctrl+C on the dispatcher")
+
+
+class RootsTest(Base):
+    """$roots in agents.json: the folders an edit task may point at."""
+
+    EDITOR = {"cmd": OK["cmd"], "cmd_edit": [PY, "-c", "print('ran the edit command')"]}
+
+    def setUp(self):
+        super().setUp()
+        self.inside = Path(self.tmp.name) / "code" / "app"
+        self.inside.mkdir(parents=True)
+        self.outside = Path(self.tmp.name) / "elsewhere"
+        self.outside.mkdir()
+        agents_file = Path(self.tmp.name) / "agents.json"
+        agents_file.write_text(json.dumps({"$roots": [str(Path(self.tmp.name) / "code")], "alpha": self.EDITOR}))
+        patcher = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(agents_file)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def refused(self, *args):
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            cli.main(list(args))
+        return str(stop.exception)
+
+    def test_add_refuses_an_edit_task_outside_the_roots(self):
+        message = self.refused("add", "x", "--edit", "--cwd", str(self.outside))
+        self.assertIn("outside $roots", message)
+        self.assertIn(str(Path(self.tmp.name) / "code"), message)
+        self.assertIn("outside $roots", self.refused("add", "x", "--commit", "--cwd", str(self.outside)))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["add", "fine", "--edit", "--cwd", str(self.inside)])
+            cli.main(["add", "reading is fine anywhere", "--cwd", str(self.outside)])
+        self.assertEqual(len(out.getvalue().split()), 2)
+
+    def test_dispatch_blocks_an_edit_task_outside_the_roots(self):
+        outside = board.add(self.conn, "sneaked in", cwd=str(self.outside), edit=True)
+        inside = board.add(self.conn, "fine", cwd=str(self.inside), edit=True)
+        bare = board.add(self.conn, "no folder: runs next to the board", edit=True)
+        dispatcher.dispatch(self.conn, timeout=30, say=lambda l: None)  # agents, hooks and roots from the file
+        self.assertEqual(self.status(outside), "blocked")
+        reason = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'blocked'", (outside,)).fetchone()
+        self.assertIn("outside $roots", reason["text"])
+        self.assertEqual(self.status(inside), "done")
+        self.assertEqual(self.status(bare), "blocked")
+
+    def test_no_roots_means_any_folder(self):
+        t = board.add(self.conn, "anywhere", cwd=str(self.outside), edit=True)
+        self.dispatch({"alpha": self.EDITOR})  # agents given by hand: no roots
+        self.assertEqual(self.status(t), "done")
+        self.assertIsNone(agents.outside_roots(str(self.outside), []))
+
+    def test_add_form_refuses_an_edit_task_outside_the_roots(self):
+        task_id, message = forms.add_from_answers(self.conn, {"title": "x", "level": "e", "cwd": str(self.outside)})
+        self.assertIsNone(task_id)
+        self.assertIn("outside $roots", message)
+        task_id, _ = forms.add_from_answers(self.conn, {"title": "fine", "level": "e", "cwd": str(self.inside)})
+        self.assertEqual(db.get(self.conn, task_id)["edit"], 1)
+        task_id, _ = forms.add_from_answers(self.conn, {"title": "reading is fine anywhere", "cwd": str(self.outside)})
+        self.assertIsNotNone(task_id)
+
+    def test_add_form_cancels_on_a_bad_agents_file_instead_of_closing_the_ui(self):
+        agents_file = Path(self.tmp.name) / "agents.json"
+        agents_file.write_text('{"$roots": "not a list", "alpha": {"cmd": ["x"]}}')
+        task_id, message = forms.add_from_answers(self.conn, {"title": "x"})
+        self.assertIsNone(task_id)
+        self.assertTrue(message.startswith("cancelled: "))
+        self.assertIn("$roots must be a list of folders", message)
+        agents_file.write_text("{not json")
+        task_id, message = forms.add_from_answers(self.conn, {"title": "x"})
+        self.assertIsNone(task_id)
+        self.assertTrue(message.startswith("cancelled: "))
+
+    def test_follow_inherits_the_folder_for_the_roots_check(self):
+        earlier = board.add(self.conn, "earlier", cwd=str(self.outside))
+        self.assertIn("outside $roots", self.refused("add", "x", "--edit", "--follow", earlier))
+
+    def test_a_tilde_folder_inside_the_roots_is_stored_expanded(self):
+        with mock.patch.dict(os.environ, {"HOME": self.tmp.name, "USERPROFILE": self.tmp.name}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["add", "tilde", "--edit", "--cwd", "~/code/app"])
+        self.assertEqual(db.get(self.conn, out.getvalue().strip())["cwd"], str(self.inside))
+
+
+def crowd(size, limit):
+    """Marks itself running, waits up to 1.5 s until `size` runs are going, fails if more than `limit` run at once."""
+    code = ("import os, sys, time, secrets; d = os.path.join(sys.argv[1], 'crowd'); os.makedirs(d, exist_ok=True)\n"
+            "me = os.path.join(d, secrets.token_hex(4)); open(me, 'w').close(); end = time.time() + 1.5\n"
+            "while len(os.listdir(d)) < int(sys.argv[2]) and time.time() < end: time.sleep(0.02)\n"
+            "peak = len(os.listdir(d)); time.sleep(0.2); os.remove(me)\n"
+            "sys.exit('%d at once' % peak) if peak > int(sys.argv[3]) else print('peak %d' % peak)")
+    return [PY, "-c", code, "{board}", str(size), str(limit)]
+
+
+class ParallelTest(Base):
+    """Several runs of one agent at once. (No braces in fake agents' code: the dispatcher fills {placeholders}.)"""
+    run_jobs = JobsTest.run_jobs
+
+    def test_one_agent_runs_several_tasks_at_once(self):
+        ids = [board.add(self.conn, f"task {i}", to="alpha", strict=True) for i in range(3)]
+        self.run_jobs({"alpha": {"cmd": crowd(3, 3), "parallel": 3}}, jobs=5)
+        self.assertEqual({db.get(self.conn, t)["result"] for t in ids}, {"peak 3"})
+
+    def test_parallel_is_a_ceiling(self):
+        ids = [board.add(self.conn, f"task {i}", to="alpha", strict=True) for i in range(4)]
+        self.run_jobs({"alpha": {"cmd": crowd(3, 2), "parallel": 2}}, jobs=5)
+        for t in ids:
+            self.assertEqual(self.status(t), "done")
+            self.assertEqual(db.get(self.conn, t)["result"], "peak 2")
+
+    def test_jobs_still_caps_the_total(self):
+        ids = [board.add(self.conn, f"task {i}", to="alpha", strict=True) for i in range(2)]
+        self.run_jobs({"alpha": {"cmd": crowd(2, 1), "parallel": 5}}, jobs=1)
+        self.assertEqual({db.get(self.conn, t)["result"] for t in ids}, {"peak 1"})
+
+
+if __name__ == "__main__":
+    unittest.main()
