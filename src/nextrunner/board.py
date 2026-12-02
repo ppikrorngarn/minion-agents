@@ -25,8 +25,13 @@ def new_task_id(t=None):
     return "t_" + stamp + "".join(secrets.choice(ID_ALPHABET) for _ in range(4))
 
 
-def add(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
-        hold=False, fanout=None):
+def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
+            hold=False, fanout=None):
+    """One task and its created event, with no transaction of its own: the caller commits.
+
+    `add` uses it alone; `fan_out` uses it for every task of a group inside one
+    transaction, so no task is ever on the board without its group.
+    """
     edit = edit or commit  # committing the changes only makes sense if the agent may make them
     if follows:
         earlier = get(conn, follows)
@@ -40,19 +45,24 @@ def add(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False
         t = now()
         task_id = new_task_id(t)
         try:
-            with tx(conn):
-                conn.execute(
-                    "INSERT INTO tasks (id, title, body, cwd, assignee, strict, edit, commit_changes, follows, held, "
-                    "fanout, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (task_id, title, body, cwd, to, int(strict), int(edit), int(commit), follows, int(hold), fanout,
-                     by, t, t),
-                )
-                log(conn, task_id, by, "created", f"to={to or 'anyone'}{' (strict)' if strict else ''}, {level}"
-                    f"{f', follows {follows}' if follows else ''}{', held for approval' if hold else ''}")
+            conn.execute(
+                "INSERT INTO tasks (id, title, body, cwd, assignee, strict, edit, commit_changes, follows, held, "
+                "fanout, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (task_id, title, body, cwd, to, int(strict), int(edit), int(commit), follows, int(hold), fanout,
+                 by, t, t),
+            )
+            log(conn, task_id, by, "created", f"to={to or 'anyone'}{' (strict)' if strict else ''}, {level}"
+                f"{f', follows {follows}' if follows else ''}{', held for approval' if hold else ''}")
             return task_id
         except sqlite3.IntegrityError:
             if attempt == 4:
                 raise  # five clashes in a row means something else is wrong
+
+
+def add(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
+        hold=False, fanout=None):
+    with tx(conn):
+        return _insert(conn, title, body, to, strict, cwd, by, edit, commit, follows, hold, fanout)
 
 
 def claim(conn, task_id, agent, ttl=900, steal=False):
@@ -125,10 +135,12 @@ def fan_out(conn, title, body, agents, **kw):
     Returns the task IDs in the agents' order. The group is named after the first task.
     """
     ids = []
-    for agent in agents:
-        task_id = add(conn, title, body, to=agent, strict=True, fanout=ids[0] if ids else None, **kw)
-        ids.append(task_id)
     with tx(conn):
+        for agent in agents:
+            task_id = _insert(conn, title, body, to=agent, strict=True, fanout=ids[0] if ids else None, **kw)
+            ids.append(task_id)
+        # The group is named after the first task, whose ID was drawn first. All of this commits at once,
+        # so a running dispatcher never sees a task of the group without its fanout, and a crash leaves none of it.
         conn.execute("UPDATE tasks SET fanout = ? WHERE id = ?", (ids[0], ids[0]))
         for task_id in ids:
             log(conn, task_id, kw.get("by", ME), "fan-out", "with " + ", ".join(i for i in ids if i != task_id))

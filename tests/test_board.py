@@ -827,6 +827,38 @@ class FanOutTest(Base):
         rows = json.loads(self.cli("compare", ids[0], "--json"))
         self.assertEqual([r["id"] for r in rows], ids)
 
+    def test_fan_out_group_appears_all_at_once(self):
+        other = db.connect(self.db_path)
+        self.addCleanup(other.close)
+        real_log = board.log
+
+        def watch(conn, task_id, agent, kind, text=""):
+            real_log(conn, task_id, agent, kind, text)
+            if kind == "created":
+                # Still inside the group's transaction: another reader must not see any of it yet.
+                self.assertEqual(other.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
+
+        with mock.patch.object(board, "log", side_effect=watch):
+            ids = board.fan_out(self.conn, "second opinion", "the brief", ["alpha", "beta"])
+        self.assertEqual(other.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 2)
+        self.assertEqual([db.get(other, t)["fanout"] for t in ids], [ids[0], ids[0]])
+
+    def test_fan_out_crash_leaves_no_half_group(self):
+        real_draw = board.new_task_id
+        draws = []
+
+        def draw(t=None):
+            draws.append(t)
+            if len(draws) == 2:
+                raise RuntimeError("crash between the tasks")
+            return real_draw(t)
+
+        with mock.patch.object(board, "new_task_id", side_effect=draw):
+            with self.assertRaises(RuntimeError):
+                board.fan_out(self.conn, "second opinion", "the brief", ["alpha", "beta"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+
     def test_compare_on_a_lone_task_shows_just_it(self):
         t = self.cli("add", "alone", "--to", "alpha").strip()
         self.assertIsNone(db.get(self.conn, t)["fanout"])
