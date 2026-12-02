@@ -1,0 +1,509 @@
+"""The command line: add and its checks, list, show, compare, the person's-call guard, agents, down and up."""
+import contextlib
+import io
+import json
+import os
+import sqlite3
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+from nextrunner import board, cli, config, db, dispatcher, forms, routing, view
+from tests.support import ECHO, OK, PY, Base
+
+
+class FanOutTest(Base):
+    """--to twice or more: one strict task per agent, and compare shows the answers together."""
+
+    def cli(self, *args, stdin=None):
+        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        with env, contextlib.redirect_stdout(io.StringIO()) as out, mock.patch("sys.stdin", io.StringIO(stdin or "")):
+            cli.main(list(args))
+        return out.getvalue()
+
+    def refused(self, *args):
+        """What a refused command says: argparse writes to stderr, `need` puts it in the SystemExit."""
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()) as err, \
+                mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+            cli.main(list(args))
+        return err.getvalue() + str(stop.exception)
+
+    def test_one_strict_task_per_agent_with_the_same_brief(self):
+        ids = self.cli("add", "second opinion", "--body", "the brief", "--to", "alpha", "--to", "beta", "--to", "alpha").split()
+        self.assertEqual(len(ids), 2)  # a repeated name counts once
+        tasks = [db.get(self.conn, t) for t in ids]
+        self.assertEqual([(t["assignee"], t["strict"], t["body"], t["fanout"]) for t in tasks],
+                         [("alpha", 1, "the brief", ids[0]), ("beta", 1, "the brief", ids[0])])
+        self.assertIn(("human", "fan-out"), self.kinds(ids[0]))
+        self.dispatch({"alpha": ECHO, "beta": OK})
+        self.assertEqual([self.status(t) for t in ids], ["done", "done"])
+        text = self.cli("compare", ids[1])
+        self.assertIn("second opinion  (2 tasks)", text)
+        self.assertLess(text.index(ids[0]), text.index(ids[1]))
+        self.assertIn("reply from a working agent", text)
+        rows = json.loads(self.cli("compare", ids[0], "--json"))
+        self.assertEqual([r["id"] for r in rows], ids)
+
+    def test_fan_out_group_appears_all_at_once(self):
+        other = db.connect(self.db_path)
+        self.addCleanup(other.close)
+        real_log = board.log
+
+        def watch(conn, task_id, agent, kind, text=""):
+            real_log(conn, task_id, agent, kind, text)
+            if kind == "created":
+                # Still inside the group's transaction: another reader must not see any of it yet.
+                self.assertEqual(other.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
+
+        with mock.patch.object(board, "log", side_effect=watch):
+            ids = board.fan_out(self.conn, "second opinion", "the brief", ["alpha", "beta"])
+        self.assertEqual(other.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 2)
+        self.assertEqual([db.get(other, t)["fanout"] for t in ids], [ids[0], ids[0]])
+
+    def test_fan_out_crash_leaves_no_half_group(self):
+        real_draw = board.new_task_id
+        draws = []
+
+        def draw(t=None):
+            draws.append(t)
+            if len(draws) == 2:
+                raise RuntimeError("crash between the tasks")
+            return real_draw(t)
+
+        with mock.patch.object(board, "new_task_id", side_effect=draw):
+            with self.assertRaises(RuntimeError):
+                board.fan_out(self.conn, "second opinion", "the brief", ["alpha", "beta"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+
+    def test_compare_on_a_lone_task_shows_just_it(self):
+        t = self.cli("add", "alone", "--to", "alpha").strip()
+        self.assertIsNone(db.get(self.conn, t)["fanout"])
+        self.assertIn("(1 task)", self.cli("compare", t))
+        self.assertIn("no task", self.refused("compare", "t_nope"))
+
+    def test_fan_out_cannot_follow(self):
+        first = board.add(self.conn, "first", to="alpha")
+        self.assertIn("one --to", self.refused("add", "x", "--follow", first, "--to", "alpha", "--to", "beta"))
+
+    def test_edit_needs_a_folder(self):
+        self.assertIn("needs a folder", self.refused("add", "x", "--edit"))
+        self.assertIn("needs a folder", self.refused("add", "x", "--commit"))
+        first = board.add(self.conn, "first", to="alpha", cwd=self.tmp.name)
+        self.cli("add", "x", "--edit", "--follow", first)  # a follow-up inherits the folder
+        self.assertIn("needs a folder", forms.add_from_answers(self.conn, {"title": "x", "level": "e"})[1])
+
+    def test_fill_replaces_placeholders_and_refuses_leftovers(self):
+        brief = Path(self.tmp.name) / "brief.md"
+        brief.write_text("Review {PR_URL} for {TICKET}.\nContext: {CONTEXT}\nKeep {not_a_placeholder}.")
+        ctx = Path(self.tmp.name) / "ctx.txt"
+        ctx.write_text("from a file\n")
+        err = self.refused("add", "x", "--body-file", str(brief), "--fill", "PR_URL=http://p")
+        self.assertIn("{CONTEXT}", err); self.assertIn("{TICKET}", err); self.assertNotIn("PR_URL", err)
+        t = self.cli("add", "x", "--body-file", str(brief), "--fill", "PR_URL=http://p", "--fill", "TICKET=ABC-1",
+                     "--fill", f"CONTEXT=@{ctx}").strip()
+        self.assertEqual(db.get(self.conn, t)["body"],
+                         "Review http://p for ABC-1.\nContext: from a file\nKeep {not_a_placeholder}.")
+        self.assertIn("KEY=VALUE", self.refused("add", "x", "--body", "{A}", "--fill", "lower=1"))
+        self.assertIn("No such file", self.refused("add", "x", "--body", "{A}", "--fill", "A=@/no/such"))
+        t = self.cli("add", "x", "--body", "no braces", "--fill", "UNUSED=1").strip()  # an extra fill is harmless
+        self.assertEqual(db.get(self.conn, t)["body"], "no braces")
+
+    def test_old_board_gains_the_fanout_column(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace("    fanout        TEXT,\n", ""))
+        old.close()
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertIn("fanout", {c["name"] for c in conn.execute("PRAGMA table_info(tasks)")})
+        self.assertEqual(len(board.siblings(conn, board.add(conn, "x"))), 1)
+
+
+class BodyFileTest(Base):
+    def add(self, *args, stdin=None):
+        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        with env, contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch("sys.stdin", io.StringIO(stdin or "")):
+            cli.main(["add", "titled", *args])
+        return db.get(self.conn, out.getvalue().strip())
+
+    def test_brief_from_a_file_and_from_stdin(self):
+        path = Path(self.tmp.name) / "brief.md"
+        path.write_text("Goal: read it.\n\nDone = a list.\n")
+        self.assertEqual(self.add("--body-file", str(path))["body"], "Goal: read it.\n\nDone = a list.")
+        self.assertEqual(self.add("--body-file", "-", stdin="from stdin\n")["body"], "from stdin")
+
+    def test_body_file_refusals(self):
+        empty = Path(self.tmp.name) / "empty.md"
+        empty.write_text("  \n")
+        for args in (["--body-file", "/no/such/file"], ["--body-file", str(empty)],
+                     ["--body", "x", "--body-file", str(empty)]):
+            with self.subTest(args=args), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.add(*args)
+
+    def test_prepare_brief_reads_and_fills_before_the_board(self):
+        path = Path(self.tmp.name) / "brief.md"
+        path.write_text("Review {PR_URL}.\n")
+        p = cli.build_parser()
+        a = p.parse_args(["add", "x", "--body-file", str(path), "--fill", "PR_URL=http://p"])
+        cli.prepare_brief(a, p)
+        self.assertEqual(a.body, "Review http://p.")
+        a = p.parse_args(["add", "x", "--body", "still {LEFT}", "--fill", "OTHER=1"])
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            cli.prepare_brief(a, p)
+        self.assertIn("{LEFT}", err.getvalue())
+
+
+class ListByDateTest(Base):
+    """nextrunner list --since / --until pick tasks by when they last changed."""
+
+    def run_list(self, *args):
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["list", *args])
+        return out.getvalue()
+
+    def test_dates_select_by_last_change_and_include_done_tasks(self):
+        old = board.add(self.conn, "old and done")
+        board.claim(self.conn, old, "alpha"); board.done(self.conn, old, "alpha", "ok")
+        self.conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (time.mktime((2026, 10, 5, 9, 0, 0, 0, 0, -1)), old))
+        recent = board.add(self.conn, "recent and done")
+        board.claim(self.conn, recent, "alpha"); board.done(self.conn, recent, "alpha", "ok")
+        self.conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (time.mktime((2026, 10, 6, 23, 59, 0, 0, 0, -1)), recent))
+        open_task = board.add(self.conn, "open")
+        self.conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (time.mktime((2026, 10, 7, 0, 0, 0, 0, 0, -1)), open_task))
+        day = self.run_list("--since", "2026-10-06", "--until", "2026-10-06")
+        self.assertIn(recent, day)
+        self.assertNotIn(old, day)
+        self.assertNotIn(open_task, day)  # changed at the very start of the next day
+        since = self.run_list("--since", "2026-10-06")
+        self.assertIn(recent, since); self.assertIn(open_task, since); self.assertNotIn(old, since)
+        until = self.run_list("--until", "2026-10-05 10:00")
+        self.assertEqual(until.count("t_"), 1); self.assertIn(old, until)
+        rows = json.loads(self.run_list("--since", "2026-10-05", "--until", "2026-10-07", "--json"))
+        self.assertEqual([r["id"] for r in rows], [old, recent, open_task])
+        self.assertEqual(self.run_list().count("t_"), 1)  # without dates, done tasks stay hidden
+
+    def test_bad_dates_are_refused(self):
+        for args in (["--since", "yesterday"], ["--since", "2026-10-07", "--until", "2026-10-06"]):
+            with self.subTest(args=args), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+                cli.main(["list", *args])
+
+    def test_list_tasks_query_picks_by_last_change(self):
+        old = board.add(self.conn, "old and done")
+        board.claim(self.conn, old, "alpha"); board.done(self.conn, old, "alpha", "ok")
+        self.conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (time.mktime((2026, 10, 5, 9, 0, 0, 0, 0, -1)), old))
+        open_task = board.add(self.conn, "open")
+        self.assertEqual([t["id"] for t in view.list_tasks(self.conn)], [open_task])
+        self.assertEqual([t["id"] for t in view.list_tasks(self.conn, show_all=True)], [old, open_task])
+        day = view.list_tasks(self.conn, since=time.mktime((2026, 10, 5, 0, 0, 0, 0, 0, -1)),
+                              until=time.mktime((2026, 10, 6, 0, 0, 0, 0, 0, -1)))
+        self.assertEqual([t["id"] for t in day], [old])  # a date range includes done tasks
+
+
+class DispatchedRunTest(Base):
+    """Inside a run the dispatcher started, the board refuses what is a person's call."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = Path(self.tmp.name) / "work"
+        self.folder.mkdir()
+        self.task = board.add(self.conn, "the running task", to="alpha", cwd=str(self.folder), edit=True)
+        patcher = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, dispatcher.RUN_VAR: self.task})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def cli(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            cli.main(list(args))
+        return out.getvalue(), err.getvalue()
+
+    def refused(self, *args):
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            cli.main(list(args))
+        return str(stop.exception)
+
+    def test_the_agent_gets_the_task_id_in_its_environment(self):
+        show = {"cmd": [PY, "-c", f"import os; print(os.environ['{dispatcher.RUN_VAR}'])"]}
+        t = board.add(self.conn, "who am I", to="beta")
+        with mock.patch.dict(os.environ, {dispatcher.RUN_VAR: ""}):
+            self.dispatch({"beta": show})
+        self.assertEqual(db.get(self.conn, t)["result"], t)
+
+    def test_a_persons_calls_are_refused_inside_a_run(self):
+        held = board.add(self.conn, "post it", hold=True)
+        blocked = board.add(self.conn, "stuck")
+        self.conn.execute("UPDATE tasks SET status = 'blocked' WHERE id = ?", (blocked,))
+        for args in (["ok", held], ["reopen", blocked], ["cancel", held], ["down", "alpha"], ["up", "alpha"], ["init"]):
+            message = self.refused(*args)
+            self.assertIn("person's call", message)
+            self.assertIn(self.task, message)
+        self.assertEqual(db.get(self.conn, held)["held"], 1)
+        self.assertEqual(self.status(blocked), "blocked")
+
+    def test_read_tasks_notes_and_results_still_work(self):
+        out, _ = self.cli("add", "look at this", "--to", "beta", "--cwd", "/anywhere")
+        self.assertEqual(db.get(self.conn, out.strip())["held"], 0)
+        self.cli("note", self.task, "--as", "alpha", "halfway")
+        self.assertIn(("alpha", "note"), self.kinds(self.task))
+
+    def test_an_edit_task_is_held_and_kept_to_the_runs_folder(self):
+        sub = self.folder / "sub"
+        sub.mkdir()
+        out, err = self.cli("add", "fix it", "--edit", "--cwd", str(sub))
+        task = db.get(self.conn, out.strip())
+        self.assertEqual((task["held"], task["edit"]), (1, 1))
+        self.assertIn("waits for `nextrunner ok`", err)
+        out, _ = self.cli("add", "fix it, already held", "--commit", "--cwd", str(self.folder), "--hold")
+        self.assertEqual(db.get(self.conn, out.strip())["held"], 1)
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        elsewhere.mkdir()
+        self.assertIn("must stay in that task's folder", self.refused("add", "x", "--edit", "--cwd", str(elsewhere)))
+        self.assertIn("must stay in that task's folder", self.refused("add", "x", "--edit", "--cwd", str(self.folder.parent)))
+        earlier = board.add(self.conn, "earlier", to="alpha", cwd=str(elsewhere))
+        self.assertIn("must stay", self.refused("add", "x", "--edit", "--follow", earlier))  # the folder comes with --follow
+
+    def test_a_run_without_a_folder_may_not_add_edit_tasks(self):
+        bare = board.add(self.conn, "no folder", to="alpha")
+        with mock.patch.dict(os.environ, {dispatcher.RUN_VAR: bare}):
+            self.assertIn("must stay in that task's folder", self.refused("add", "x", "--edit", "--cwd", str(self.folder)))
+
+    def test_outside_a_run_nothing_changes(self):
+        with mock.patch.dict(os.environ, {dispatcher.RUN_VAR: ""}):
+            del os.environ[dispatcher.RUN_VAR]
+            out, err = self.cli("add", "fix it", "--edit", "--cwd", str(Path(self.tmp.name) / "anywhere"))
+            self.assertEqual(db.get(self.conn, out.strip())["held"], 0)
+            self.assertEqual(err, "")
+            held = board.add(self.conn, "post it", hold=True)
+            self.cli("ok", held)
+            self.assertEqual(db.get(self.conn, held)["held"], 0)
+
+
+class NewTaskRulesTest(Base):
+    """board.check_new_task: the rules both front ends share, and the folder stored expanded and absolute."""
+
+    def cli(self, *args):
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(list(args))
+        return out.getvalue().strip()
+
+    def refused(self, *args):
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            cli.main(list(args))
+        return str(stop.exception)
+
+    def test_strict_needs_an_agent_in_both_front_ends(self):
+        with self.assertRaises(ValueError):
+            board.check_new_task(self.conn, strict=True)
+        self.assertIn("strict needs an agent", self.refused("add", "x", "--strict"))
+        self.assertIn("strict needs an agent", forms.add_from_answers(self.conn, {"title": "x", "strict": True})[1])
+        first = board.add(self.conn, "first", to="alpha")
+        self.assertIsNone(board.check_new_task(self.conn, strict=True, follows=first))
+        self.assertTrue(self.cli("add", "x", "--strict", "--follow", first))
+
+    def test_edit_needs_a_folder_in_both_front_ends(self):
+        for kwargs in ({"edit": True}, {"commit": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                board.check_new_task(self.conn, **kwargs)
+        self.assertIn("needs a folder", self.refused("add", "x", "--edit"))
+        self.assertIn("needs a folder", forms.add_from_answers(self.conn, {"title": "x", "level": "c"})[1])
+        first = board.add(self.conn, "first", to="alpha", cwd=self.tmp.name)
+        self.assertEqual(board.check_new_task(self.conn, commit=True, follows=first), self.tmp.name)
+
+    def test_a_missing_follows_task_is_refused_by_the_shared_check(self):
+        with self.assertRaises(ValueError):
+            board.check_new_task(self.conn, follows="t_missing")
+        self.assertIn("no task t_missing", self.refused("add", "x", "--follow", "t_missing"))
+
+    def test_folder_is_stored_expanded_and_absolute(self):
+        proj = Path(self.tmp.name) / "proj"
+        proj.mkdir()
+        # expanduser reads USERPROFILE on Windows and HOME elsewhere, so patch both.
+        # Compare real, case-folded paths: the temp folder may be a symlink or an
+        # 8.3 short name, and Windows paths are case-insensitive.
+        want = os.path.normcase(os.path.realpath(str(proj)))
+
+        def stored(task_id):
+            return os.path.normcase(os.path.realpath(db.get(self.conn, task_id)["cwd"]))
+
+        with mock.patch.dict(os.environ, {"HOME": self.tmp.name, "USERPROFILE": self.tmp.name}):
+            t = self.cli("add", "tilde", "--cwd", "~/proj")
+            self.assertEqual(stored(t), want)
+            t, _ = forms.add_from_answers(self.conn, {"title": "form", "level": "e", "cwd": "~/proj"})
+            self.assertEqual(stored(t), want)
+        here = os.getcwd()
+        os.chdir(self.tmp.name)  # a real change of folder: on Windows abspath does not go through os.getcwd
+        self.addCleanup(os.chdir, here)
+        t = self.cli("add", "relative", "--cwd", "proj")
+        self.assertEqual(stored(t), want)
+        first = board.add(self.conn, "first", to="alpha", cwd="proj")
+        t = self.cli("add", "follow", "--follow", first)  # the inherited folder is made absolute too
+        self.assertEqual(stored(t), want)
+        os.chdir(here)
+        self.assertIsNone(board.check_new_task(self.conn))
+
+
+class ConfigFileTest(Base):
+    """dispatch and the CLI read agents.json through config.load_config: a bad file is refused with a message."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = Path(self.tmp.name) / "agents.json"
+        patcher = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(self.path)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_dispatch_refuses_a_bad_file_instead_of_crashing(self):
+        t = board.add(self.conn, "x", to="alpha")
+        cases = (({"alpha": {}}, 'needs a "cmd" list'),
+                 ({"alpha": "not an object"}, 'needs a "cmd" list'),
+                 ({"alpha": {"cmd": [PY, "-c", "pass"], "parallel": "2"}}, "parallel must be a whole number"),
+                 ({"alpha": {"cmd": [PY, "-c", "pass"], "timeout": "600"}}, "timeout must be a number"))
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.path.write_text(json.dumps(raw))
+                with self.assertRaises(config.ConfigError) as stop:
+                    dispatcher.dispatch(self.conn, timeout=30, say=lambda l: None)
+                self.assertIn(expected, str(stop.exception))
+        self.assertEqual(self.status(t), "ready")  # nothing ran and nothing was claimed
+
+    def test_the_cli_turns_a_bad_file_into_an_exit_message(self):
+        self.path.write_text(json.dumps({"alpha": {"cmd": [PY, "-c", "pass"], "parallel": "2"}}))
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["agents"])
+        self.assertIn("parallel must be a whole number", str(stop.exception))
+
+    def test_add_edit_without_an_agents_file_still_works(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["add", "x", "--edit", "--cwd", self.tmp.name])  # no file yet: any folder goes
+        self.assertTrue(out.getvalue().strip())
+
+
+class AgentsCommandTest(Base):
+    def test_shows_parallel_per_agent(self):
+        path = Path(self.tmp.name) / "agents.json"
+        path.write_text('{"alpha": {"cmd": ["x"], "cmd_edit": ["x"], "parallel": 3}, "beta": {"cmd": ["x"]}}')
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(path)}), \
+                contextlib.redirect_stdout(out):
+            cli.main(["agents"])
+        lines = out.getvalue().splitlines()
+        self.assertRegex(lines[0], r"^alpha\s+read\+edit\s+parallel 3\s+up$")
+        self.assertRegex(lines[1], r"^beta\s+read only\s+parallel 1\s+up$")
+
+    def test_shows_a_resting_agent_and_expanded_commands(self):
+        path = Path(self.tmp.name) / "agents.json"
+        path.write_text('{"alpha": {"cmd": ["x", "--flag"], "cmd_edit": ["y"]}}')
+        routing.set_down(self.conn, "alpha", 30, "You've hit your usage limit")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(path)}), \
+                contextlib.redirect_stdout(out):
+            cli.main(["agents", "--expanded"])
+        text = out.getvalue()
+        self.assertIn("down until", text)
+        self.assertIn("You've hit your usage limit", text)
+        self.assertIn("  cmd: x --flag", text)
+        self.assertIn("  cmd_edit: y", text)
+
+
+class DownUpTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.agents_file = Path(self.tmp.name) / "agents.json"
+        self.agents_file.write_text('{"alpha": {"cmd": ["x"]}}')
+        self.env = {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(self.agents_file)}
+
+    def refused(self, *args):
+        with mock.patch.dict(os.environ, self.env), self.assertRaises(SystemExit) as stop:
+            cli.main(list(args))
+        return str(stop.exception.code)
+
+    def test_down_takes_only_a_configured_agent(self):
+        self.assertIn("not an agent in agents.json", self.refused("down", "typo"))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0], 0)
+        with mock.patch.dict(os.environ, self.env):
+            cli.main(["down", "alpha", "--minutes", "5"])
+        self.assertFalse(routing.is_up(self.conn, "alpha"))
+
+    def test_up_clears_a_rest_row_even_for_a_name_not_in_agents_json(self):
+        routing.set_down(self.conn, "gone", 60, "removed from agents.json")
+        with mock.patch.dict(os.environ, self.env):
+            cli.main(["up", "gone"])
+        self.assertTrue(routing.is_up(self.conn, "gone"))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0], 0)
+        self.assertIn("has no rest row", self.refused("up", "typo"))
+
+
+class CliCommandsTest(Base):
+    """The commands an agent or person runs by hand, each through its own function in cli."""
+
+    def cli(self, *args):
+        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        with env, contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(list(args))
+        return out.getvalue()
+
+    def refused(self, *args):
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+            cli.main(list(args))
+        return str(stop.exception)
+
+    def test_claim_note_beat_done_with_a_token(self):
+        t = board.add(self.conn, "by hand")
+        out = self.cli("claim", t, "--as", "alpha")
+        self.assertIn(f"claimed {t} as alpha, token ", out)
+        token = out.split("token ")[1].strip()
+        self.cli("note", t, "--as", "alpha", "halfway")
+        self.cli("beat", t, "--as", "alpha", "--token", token)
+        self.cli("done", t, "--as", "alpha", "--result", "finished", "--token", token)
+        self.assertEqual((self.status(t), db.get(self.conn, t)["result"]), ("done", "finished"))
+        self.assertIn(("alpha", "note"), self.kinds(t))
+        self.assertIn("does not hold", self.refused("beat", t, "--as", "alpha"))
+        self.assertIn("does not hold", self.refused("done", t, "--as", "alpha", "--result", "late"))
+        self.assertIn("no task", self.refused("note", "t_nope", "--as", "alpha", "text"))
+
+    def test_next_prints_the_task_and_a_token(self):
+        t = board.add(self.conn, "oldest")
+        out = self.cli("next", "--as", "alpha")
+        self.assertIn(t, out)
+        self.assertIn("token: ", out)
+        self.assertEqual(self.status(t), "running")
+        self.assertIn("no free task", self.refused("next", "--as", "alpha"))
+
+    def test_release_hands_the_task_back(self):
+        t = board.add(self.conn, "hand back")
+        self.cli("claim", t, "--as", "alpha")
+        self.cli("release", t, "--as", "alpha", "--reason", "need a human")
+        self.assertEqual(self.status(t), "ready")
+        self.assertIn("does not hold", self.refused("release", t, "--as", "beta"))
+
+    def test_reopen_puts_a_cancelled_task_back(self):
+        t = board.add(self.conn, "changed my mind")
+        self.cli("cancel", t)
+        self.cli("reopen", t)
+        self.assertEqual(self.status(t), "ready")
+        self.assertIn("not blocked, done or cancelled", self.refused("reopen", t))
+
+    def test_down_and_up_change_an_agent_by_hand(self):
+        path = Path(self.tmp.name) / "agents.json"
+        path.write_text('{"alpha": {"cmd": ["x"]}}')
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_AGENTS": str(path)}):
+            self.cli("down", "alpha", "--minutes", "30", "--reason", "resting")
+            self.assertFalse(routing.is_up(self.conn, "alpha"))
+            self.cli("up", "alpha")
+            self.assertTrue(routing.is_up(self.conn, "alpha"))
+
+    def test_show_json_has_the_events(self):
+        t = board.add(self.conn, "shown")
+        board.note(self.conn, t, "alpha", "a checkpoint")
+        row = json.loads(self.cli("show", t, "--json"))
+        self.assertEqual(row["id"], t)
+        self.assertEqual([e["kind"] for e in row["events"]], ["created", "note"])
+        self.assertIn("no task", self.refused("show", "t_nope"))
+
+
+if __name__ == "__main__":
+    unittest.main()

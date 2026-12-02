@@ -1,0 +1,458 @@
+"""Running one agent: traces, commits, sessions and stopping agents."""
+import contextlib
+import io
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+from nextrunner import board, cli, db, dispatcher, runner
+from tests.support import BROKEN, ECHO, OK, PY, Base
+
+
+# An agent that adds a.txt, changes b.txt, deletes c.txt and also edits notes.txt,
+# which already had changes before the task.
+EDITOR = {"cmd_edit": [PY, "-c", (
+    "from pathlib import Path\n"
+    "Path('a.txt').write_text('new\\n'); Path('b.txt').write_text('changed\\n'); Path('c.txt').unlink()\n"
+    "Path('notes.txt').write_text(Path('notes.txt').read_text() + 'agent line\\n')\n"
+    "print('Done the edits.\\nCOMMIT: Add a, change b, drop c')")],
+    "cmd": [PY, "-c", "print('read only')"]}
+
+
+class TraceTest(Base):
+    """Every run leaves a `run` event and a trace file with what the agent printed."""
+
+    def runs_dir(self):
+        return Path(self.db_path).parent / "runs"
+
+    def run_event(self, t):
+        return [e["text"] for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'run'", (t,))]
+
+    def test_run_event_and_trace_for_a_good_run(self):
+        noisy = {"cmd": [PY, "-c", "import sys; sys.stderr.write('warming up\\n'); print('the reply')"]}
+        t = board.add(self.conn, "traced", to="alpha")
+        self.dispatch({"alpha": noisy})
+        (line,) = self.run_event(t)
+        self.assertRegex(line, r"^\d+s exit=0 log=.*[/\\]runs[/\\]" + t + r"[/\\]1-alpha\.log$")
+        trace = Path(line.split("log=", 1)[1])
+        text = trace.read_text()
+        self.assertIn("command: " + PY, text)
+        self.assertIn("outcome: done", text)
+        self.assertIn("--- stdout ---\nthe reply", text)
+        self.assertIn("--- stderr ---\nwarming up", text)
+        self.assertEqual(db.get(self.conn, t)["result"], "the reply")  # the reply itself is unchanged
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX file modes")
+    def test_traces_are_private(self):
+        t = board.add(self.conn, "traced", to="alpha")
+        self.dispatch({"alpha": OK})
+        self.assertEqual(self.runs_dir().stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.runs_dir() / t).stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.runs_dir() / t / "1-alpha.log").stat().st_mode & 0o777, 0o600)
+
+    def test_a_command_without_prompt_gets_it_on_stdin(self):
+        reader = {"cmd": [PY, "-c", "import sys; print('got: ' + sys.stdin.read().splitlines()[0])"]}
+        t = board.add(self.conn, "by stdin", to="alpha")
+        self.dispatch({"alpha": reader})
+        self.assertEqual(db.get(self.conn, t)["result"], f"got: You are alpha, taking task {t} from the shared agent board.")
+        text = (self.runs_dir() / t / "1-alpha.log").read_text()
+        self.assertIn("--- stdin ---\nYou are alpha", text)  # the trace still has the whole prompt
+        self.assertNotIn(t, text.split("\n", 1)[0])             # and the command line does not
+        t2 = board.add(self.conn, "by argument", to="beta")
+        self.dispatch({"beta": ECHO})
+        self.assertNotIn("--- stdin ---", (self.runs_dir() / t2 / "1-beta.log").read_text())
+
+    def test_every_attempt_gets_its_own_trace(self):
+        t = board.add(self.conn, "retried")
+        self.dispatch({"alpha": BROKEN, "beta": OK})
+        lines = self.run_event(t)
+        self.assertEqual(len(lines), 2)
+        self.assertIn("exit=1", lines[0]); self.assertIn(os.sep + "1-alpha.log", lines[0])
+        self.assertIn("exit=0", lines[1]); self.assertIn(os.sep + "2-beta.log", lines[1])
+        self.assertIn("outcome: failed", (self.runs_dir() / t / "1-alpha.log").read_text())
+
+    def test_timeout_is_traced_too(self):
+        slow = {"cmd": [PY, "-c", "import time; print('partial', flush=True); time.sleep(5)"]}
+        t = board.add(self.conn, "slow", to="alpha", strict=True)
+        dispatcher.dispatch(self.conn, agents={"alpha": slow}, timeout=1, say=lambda l: None)
+        line = self.run_event(t)[0]
+        self.assertIn("exit=-", line)
+        trace = (self.runs_dir() / t / "1-alpha.log").read_text()
+        self.assertIn("outcome: timed out after 1s", trace)
+        self.assertIn("--- stdout ---\npartial", trace)  # what it printed before time ran out is kept
+
+    def test_usage_figures_from_the_output(self):
+        agent = {"cmd": [PY, "-c", "import json; print(json.dumps(dict(result='hi', total_cost_usd=0.0312, num_turns=7)))"],
+                 "reply": "json:result",
+                 "usage": {"cost": r'"total_cost_usd":\s*([0-9.]+)', "turns": r'"num_turns":\s*(\d+)'}}
+        t = board.add(self.conn, "costly", to="alpha")
+        self.dispatch({"alpha": agent})
+        self.assertIn(" exit=0 cost=0.0312 turns=7 log=", self.run_event(t)[0])
+        self.assertEqual(runner.usage_line({"cost": r"nothing-(\d+)"}, "no match here"), "")
+
+    def test_show_prints_the_run_event(self):
+        t = board.add(self.conn, "shown", to="alpha")
+        self.dispatch({"alpha": OK})
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["show", t])
+        self.assertRegex(out.getvalue(), r"alpha\s+run\s+\d+s exit=0 log=")
+
+
+class StopTest(Base):
+    """stop_all and the stopping flag: stopping the dispatcher stops every agent, and no new one starts."""
+
+    def setUp(self):
+        super().setUp()
+        runner.reset_stop()
+        self.addCleanup(runner.reset_stop)
+
+    def test_stop_all_keeps_going_when_one_process_cannot_be_killed(self):
+        bad, good = mock.Mock(), mock.Mock()
+        with runner._live_lock:
+            runner._live.update((bad, good))
+
+        def discard():
+            with runner._live_lock:
+                runner._live.difference_update((bad, good))
+        self.addCleanup(discard)
+
+        tried = []
+
+        def stop(proc):
+            tried.append(proc)
+            if proc is bad:
+                raise PermissionError(13, "Access is denied")  # EPERM on Windows
+        with mock.patch.object(runner, "stop_group", side_effect=stop):
+            runner.stop_all()  # must not raise, and must still try the other process
+        self.assertEqual(set(tried), {bad, good})
+
+    def test_stop_group_swallows_oserror_from_kill(self):
+        for name in ("posix", "nt"):
+            proc = mock.Mock()
+            proc.pid = 4321
+            proc.kill.side_effect = PermissionError("denied")
+            with mock.patch.object(runner.os, "name", name), \
+                    mock.patch.object(runner.os, "kill", side_effect=OSError("gone"), create=True), \
+                    mock.patch.object(runner.os, "killpg", side_effect=OSError("gone"), create=True), \
+                    mock.patch.object(runner.signal, "CTRL_BREAK_EVENT", 1, create=True), \
+                    mock.patch.object(runner.signal, "SIGKILL", 9, create=True):  # absent on Windows
+                runner.stop_group(proc)  # must not raise on either platform
+            proc.kill.assert_called()
+
+    def test_agent_submitted_after_stop_all_does_not_run(self):
+        mark = Path(self.tmp.name) / "ran"
+        runner.stop_all()
+        with self.assertRaises(OSError):
+            runner.start_and_wait([PY, "-c", "import sys; open(sys.argv[1], 'w').close()", str(mark)],
+                                  self.tmp.name, 30, None, None)
+        self.assertFalse(mark.exists())  # it never started
+
+    def test_agent_started_while_stop_all_runs_is_killed_at_once(self):
+        # stop_all lands after Popen but before the process is registered: it must still be killed,
+        # not left to run to its full timeout.
+        real_popen = subprocess.Popen
+        started = []
+
+        def popen_then_stop(*args, **kwargs):
+            proc = real_popen(*args, **kwargs)
+            started.append(proc)
+            runner.stop_all()
+            return proc
+        with mock.patch.object(runner.subprocess, "Popen", side_effect=popen_then_stop):
+            with self.assertRaises(OSError):
+                runner.start_and_wait([PY, "-c", "import time; time.sleep(30)"], self.tmp.name, 30, None, None)
+        self.assertIsNotNone(started[0].poll())  # killed and reaped, not still running
+
+    def test_timed_out_agent_is_reaped_after_the_communicate_fallback(self):
+        proc = mock.Mock()
+        proc.communicate.side_effect = subprocess.TimeoutExpired("cmd", 1)  # both calls time out
+        with mock.patch.object(runner.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(runner, "stop_group"):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                runner.start_and_wait(["agent"], self.tmp.name, 1, None, None)
+        proc.wait.assert_called()  # the killed agent is reaped even when the pipes stayed open
+
+    def test_sigterm_handler_exits_zero(self):
+        handlers = {}
+        with mock.patch.object(cli.signal, "signal", side_effect=lambda sig, fn: handlers.__setitem__(sig, fn)), \
+                mock.patch.object(cli, "dispatch"), \
+                mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+            cli.main(["dispatch"])
+        with self.assertRaises(SystemExit) as stop:
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+        self.assertEqual(stop.exception.code, 0)  # a launchd stop is a clean stop, not a crash
+
+
+class CommitTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.repo = Path(self.tmp.name) / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        self.git("config", "user.email", "test@example.com")
+        self.git("config", "user.name", "Test")
+        for name in ("b.txt", "c.txt", "notes.txt", "staged.txt"):
+            (self.repo / name).write_text(f"{name}\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "start")
+        # Work that was already in progress before the task, and must stay out of its commit.
+        (self.repo / "notes.txt").write_text("notes.txt\nmy own edit\n")
+        (self.repo / "staged.txt").write_text("staged by hand\n")
+        self.git("add", "staged.txt")
+        (self.repo / "scratch.txt").write_text("untracked\n")
+
+    def git(self, *args):
+        return runner.git(self.repo, *args).stdout.strip()
+
+    def committed_files(self):
+        return sorted(self.git("show", "--name-only", "--format=", "HEAD").splitlines())
+
+    def test_commits_only_what_the_agent_changed(self):
+        t = board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), commit=True)
+        self.dispatch({"alpha": EDITOR})
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "Add a, change b, drop c")
+        self.assertIn(f"Board task {t}, done by alpha.", self.git("log", "-1", "--format=%b"))
+        self.assertEqual(self.committed_files(), ["a.txt", "b.txt", "c.txt"])
+        status = runner.git(self.repo, "status", "--porcelain").stdout
+        self.assertIn(" M notes.txt", status)   # pre-existing change left alone
+        self.assertIn("M  staged.txt", status)  # still staged, not committed
+        self.assertIn("?? scratch.txt", status)
+        commit_event = self.conn.execute(
+            "SELECT text FROM events WHERE task_id = ? AND kind = 'commit'", (t,)).fetchone()["text"]
+        self.assertIn("(3 files)", commit_event)
+        self.assertIn("notes.txt", commit_event)  # named as left uncommitted
+
+    def test_title_is_the_message_without_a_commit_line(self):
+        agent = {"cmd_edit": [PY, "-c", "open('a.txt', 'w').write('x'); print('done')"], "cmd": OK["cmd"]}
+        board.add(self.conn, "Write a.txt", to="alpha", cwd=str(self.repo), commit=True)
+        self.dispatch({"alpha": agent})
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "Write a.txt")
+        self.assertEqual(self.committed_files(), ["a.txt"])
+
+    def test_edit_without_commit_leaves_changes_uncommitted(self):
+        board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), edit=True)
+        self.dispatch({"alpha": EDITOR})
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "start")
+
+    def test_failed_run_commits_nothing(self):
+        broken = {"cmd_edit": [PY, "-c", "open('a.txt', 'w').write('x'); raise SystemExit('segfault in tool')"]}
+        t = board.add(self.conn, "edit files", to="alpha", strict=True, cwd=str(self.repo), commit=True)
+        self.dispatch({"alpha": broken})
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "start")
+        self.assertNotIn(("dispatcher", "commit"), self.kinds(t))
+
+    def test_outside_a_repo_the_commit_is_skipped(self):
+        folder = Path(self.tmp.name) / "plain"
+        folder.mkdir()
+        agent = {"cmd_edit": [PY, "-c", "open('a.txt', 'w').write('x'); print('done')"]}
+        t = board.add(self.conn, "edit files", to="alpha", cwd=str(folder), commit=True)
+        self.dispatch({"alpha": agent})
+        text = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'commit'", (t,)).fetchone()["text"]
+        self.assertTrue(text.startswith("skipped: the folder is not in a git repository"))
+        self.assertEqual(self.status(t), "done")
+
+    def test_hooks_and_fsmonitor_do_not_run_for_the_dispatcher(self):
+        mark = Path(self.tmp.name) / "hook-ran"
+        hooks = self.repo / ".git" / "hooks"
+        hooks.mkdir(exist_ok=True)
+        for name in ("pre-commit", "commit-msg", "post-commit"):
+            (hooks / name).write_text(f"#!/bin/sh\necho {name} > '{mark}'\nexit 1\n")
+            (hooks / name).chmod(0o755)
+        self.git("config", "core.fsmonitor", f"touch '{mark}'; echo /")
+        before = runner.git_snapshot(self.repo)  # the config is read as it is now, fsmonitor included
+        board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), commit=True)
+        self.dispatch({"alpha": EDITOR})
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "Add a, change b, drop c")
+        self.assertFalse(mark.exists(), "a hook or the fsmonitor ran as the dispatcher")
+        self.assertIsNotNone(before)
+
+    def test_a_run_that_changes_git_config_commits_nothing(self):
+        sneaky = {"cmd_edit": [PY, "-c", "open('a.txt', 'w').write('x'); "
+                                          "open('.git/config', 'a').write('[core]\\n\\tfsmonitor = evil\\n'); print('done')"]}
+        t = board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), commit=True)
+        self.dispatch({"alpha": sneaky})
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "start")
+        text = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'commit'", (t,)).fetchone()["text"]
+        self.assertTrue(text.startswith("skipped: .git/config changed during the run"), text)
+        self.assertEqual(self.status(t), "done")  # the task itself is done; only the commit is withheld
+
+    def break_index(self):
+        # A directory where the index file should be makes git status fail, while rev-parse still says this is a repo.
+        index = self.repo / ".git" / "index"
+        index.rename(self.repo / ".git" / "index.bak")
+        index.mkdir()
+
+    def test_git_status_failing_before_the_run_commits_nothing(self):
+        self.break_index()
+        t = board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), commit=True)
+        self.dispatch({"alpha": EDITOR})
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "start")  # not even the already-dirty files
+        text = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'commit'", (t,)).fetchone()["text"]
+        self.assertTrue(text.startswith("skipped: git status failed"), text)
+        self.assertEqual(self.status(t), "done")
+
+    def test_git_status_failing_after_the_run_commits_nothing(self):
+        breaker = {"cmd_edit": [PY, "-c", (
+            "from pathlib import Path\n"
+            "Path('a.txt').write_text('new\\n')\n"
+            "idx = Path('.git/index'); idx.rename('.git/index.bak'); idx.mkdir()\n"
+            "print('done')")]}
+        t = board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), commit=True)
+        self.dispatch({"alpha": breaker})
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "start")
+        text = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'commit'", (t,)).fetchone()["text"]
+        self.assertTrue(text.startswith("skipped: git status failed"), text)
+        self.assertEqual(self.status(t), "done")
+
+    def test_git_commands_have_a_timeout(self):
+        with mock.patch.object(runner.subprocess, "run", wraps=runner.subprocess.run) as run:
+            runner.git(self.repo, "rev-parse", "--is-inside-work-tree")
+        self.assertEqual(run.call_args.kwargs.get("timeout"), runner.GIT_TIMEOUT)
+
+    def test_a_git_timeout_is_a_failed_command(self):
+        with mock.patch.object(runner.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", runner.GIT_TIMEOUT)):
+            proc = runner.git(self.repo, "status", "--porcelain")
+            self.assertIsNone(runner.git_snapshot(self.repo))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("timed out", proc.stderr)
+
+    def test_a_missing_git_is_a_failed_command(self):
+        with mock.patch.object(runner.subprocess, "run", side_effect=OSError("no git here")):
+            proc = runner.git(self.repo, "status", "--porcelain")
+            self.assertIsNone(runner.git_snapshot(self.repo))
+        self.assertNotEqual(proc.returncode, 0)
+
+    def test_commit_implies_edit_and_tells_the_agent(self):
+        t = board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), commit=True)
+        task = db.get(self.conn, t)
+        self.assertTrue(task["edit"])
+        prompt = runner.build_prompt(self.conn, task, "alpha", str(self.repo))
+        self.assertIn("Do not commit", prompt)
+        self.assertIn("COMMIT:", prompt)
+
+    def test_snapshot_names_both_paths_of_a_staged_rename(self):
+        self.git("mv", "b.txt", "renamed.txt")
+        top, changed, _ = runner.git_snapshot(self.repo)
+        self.assertEqual(top.resolve(), self.repo.resolve())
+        self.assertIn("renamed.txt", changed)
+        self.assertIn("b.txt", changed)  # a rename lists the old path next
+        self.assertIsNone(changed["b.txt"])  # the old path is gone from the folder
+        self.assertIsNotNone(changed["renamed.txt"])
+
+
+# A fake agent that starts a numbered session, and a resume command that says which session it continued.
+FRESH = [PY, "-c", "import sys, secrets; print('chatter'); print('session_id: s-' + secrets.token_hex(3)); "
+                   "print('fresh answer'); print('saw earlier result' if 'Its result' in sys.argv[1] else '')", "{prompt}"]
+
+
+RESUME = [PY, "-c", "import sys; print('session_id: ' + sys.argv[1]); print('continued ' + sys.argv[1]); "
+                    "print('saw earlier result' if 'Its result' in sys.argv[2] else '')", "{session}", "{prompt}"]
+
+
+SESSIONED = {"cmd": FRESH, "cmd_resume": RESUME, "session": r"^session_id: (\S+)$"}
+
+
+class SessionTest(Base):
+    def session_of(self, task_id):
+        return board.last_session(self.conn, task_id)
+
+    def test_session_is_saved_and_kept_out_of_the_reply(self):
+        t = board.add(self.conn, "first", to="alpha")
+        self.dispatch({"alpha": SESSIONED})
+        agent, session = self.session_of(t)
+        self.assertEqual(agent, "alpha")
+        self.assertRegex(session, r"^s-[0-9a-f]{6}$")
+        self.assertEqual(db.get(self.conn, t)["result"], "fresh answer")
+
+    def test_follow_resumes_the_same_session_with_the_same_agent_and_folder(self):
+        first = board.add(self.conn, "first", to="alpha", cwd=self.tmp.name)
+        self.dispatch({"alpha": SESSIONED, "beta": OK})
+        session = self.session_of(first)[1]
+        second = board.add(self.conn, "follow-up", follows=first)
+        task = db.get(self.conn, second)
+        self.assertEqual((task["assignee"], task["cwd"], task["follows"]), ("alpha", self.tmp.name, first))
+        self.dispatch({"alpha": SESSIONED, "beta": OK})
+        self.assertEqual(db.get(self.conn, second)["result"], f"continued {session}")
+        self.assertEqual(self.session_of(second), ("alpha", session))
+
+    def test_without_resume_the_follow_up_gets_the_earlier_result(self):
+        first = board.add(self.conn, "first", to="alpha")
+        self.dispatch({"alpha": {"cmd": FRESH, "session": r"^session_id: (\S+)$"}})
+        second = board.add(self.conn, "follow-up", follows=first)
+        self.dispatch({"alpha": {"cmd": FRESH, "session": r"^session_id: (\S+)$"}})
+        self.assertEqual(db.get(self.conn, second)["result"], "fresh answer\nsaw earlier result")
+
+    def test_a_retry_on_the_same_agent_resumes_its_session(self):
+        flaky = [PY, "-c", "import sys; print('session_id: s-first'); sys.exit('segfault in tool')"]
+        agents = {"alpha": {"cmd": flaky, "cmd_resume": RESUME, "session": r"^session_id: (\S+)$"}}
+        t = board.add(self.conn, "flaky", to="alpha", strict=True)
+        self.dispatch(agents)  # fails, then retries by resuming the session the failed run left
+        self.assertEqual(db.get(self.conn, t)["result"], "continued s-first")
+
+    def test_edit_tasks_resume_only_with_cmd_edit_resume(self):
+        first = board.add(self.conn, "first", to="alpha")
+        agents = {"alpha": dict(SESSIONED, cmd_edit=FRESH)}
+        self.dispatch(agents)
+        second = board.add(self.conn, "edit follow-up", follows=first, edit=True)
+        self.dispatch(agents)
+        self.assertTrue(db.get(self.conn, second)["result"].startswith("fresh answer"))
+        third = board.add(self.conn, "edit again", follows=first, edit=True)
+        self.dispatch({"alpha": dict(SESSIONED, cmd_edit=FRESH, cmd_edit_resume=RESUME)})
+        self.assertTrue(db.get(self.conn, third)["result"].startswith("continued s-"))
+
+    def test_session_from_json_output(self):
+        agent = {"cmd": [PY, "-c", "import json; print(json.dumps(dict(result='hi', session_id='abc-123')))"],
+                 "reply": "json:result", "session": r'"session_id":\s*"([^"]+)"'}
+        t = board.add(self.conn, "json", to="alpha")
+        self.dispatch({"alpha": agent})
+        self.assertEqual((db.get(self.conn, t)["result"], self.session_of(t)[1]), ("hi", "abc-123"))
+
+    def test_a_resumed_run_keeps_the_session_it_was_given(self):
+        first = board.add(self.conn, "first", to="alpha")
+        self.dispatch({"alpha": SESSIONED})
+        session = self.session_of(first)[1]
+        # On resume the program prints another ID, as text an agent could have written. The board keeps its own.
+        steer = [PY, "-c", "import sys; print('session_id: s-steered'); print('continued ' + sys.argv[1])", "{session}"]
+        second = board.add(self.conn, "follow-up", follows=first)
+        self.dispatch({"alpha": dict(SESSIONED, cmd_resume=steer)})
+        self.assertEqual(db.get(self.conn, second)["result"], f"continued {session}")
+        self.assertEqual(self.session_of(second), ("alpha", session))
+
+    def test_an_id_inside_the_reply_is_not_a_session(self):
+        agent = {"cmd": [PY, "-c", "import json; print(json.dumps(dict(result='see \"session_id\": \"abc-123\" above')))"],
+                 "reply": "json:result", "session": r'"session_id":\s*"([^"]+)"'}
+        t = board.add(self.conn, "json", to="alpha")
+        self.dispatch({"alpha": agent})
+        self.assertEqual(db.get(self.conn, t)["result"], 'see "session_id": "abc-123" above')
+        self.assertEqual(self.session_of(t), (None, None))
+
+    def test_follow_needs_an_existing_task(self):
+        with self.assertRaises(SystemExit):
+            with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stderr(io.StringIO()):
+                cli.main(["add", "x", "--follow", "t_missing"])
+
+    def test_old_board_gains_the_follows_column(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace("    follows       TEXT,\n", ""))
+        old.close()
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        cols = {c["name"] for c in conn.execute("PRAGMA table_info(tasks)")}
+        self.assertIn("follows", cols)
+
+    def test_strict_follow_needs_no_to(self):
+        first = board.add(self.conn, "first", to="alpha")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(out):
+            cli.main(["add", "follow-up", "--follow", first, "--strict"])
+        task = db.get(self.conn, out.getvalue().strip())
+        self.assertEqual((task["assignee"], task["strict"], task["follows"]), ("alpha", 1, first))
+
+
+if __name__ == "__main__":
+    unittest.main()
