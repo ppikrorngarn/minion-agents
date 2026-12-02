@@ -5,7 +5,8 @@ import secrets
 import sqlite3
 
 from .agents import outside_roots
-from .db import CLAIMABLE, get, log, now, tx
+from .db import APPROVED, BEAT, CANCELLED, CLAIMABLE, CLAIMED, CREATED, DONE, FAILED, FAILED_BEFORE_REOPEN, FAN_OUT, \
+    LIMITED, NOTE, RELEASED, REOPENED, SESSION, get, log, now, tx
 
 ME = os.environ.get("NEXTRUNNER_AGENT", "human")
 
@@ -78,7 +79,7 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
                 (task_id, title, body, cwd, to, int(strict), int(edit), int(commit), follows, int(hold), fanout,
                  by, t, t),
             )
-            log(conn, task_id, by, "created", f"to={to or 'anyone'}{' (strict)' if strict else ''}, {level}"
+            log(conn, task_id, by, CREATED, f"to={to or 'anyone'}{' (strict)' if strict else ''}, {level}"
                 f"{f', follows {follows}' if follows else ''}{', held for approval' if hold else ''}")
             return task_id
         except sqlite3.IntegrityError as err:
@@ -105,7 +106,7 @@ def claim(conn, task_id, agent, ttl=900, steal=False):
             {"agent": agent, "exp": t + ttl, "token": token, "now": t, "id": task_id, "steal": int(steal)},
         ).rowcount == 1
         if won:
-            log(conn, task_id, agent, "claimed", f"for {ttl:g}s")
+            log(conn, task_id, agent, CLAIMED, f"for {ttl:g}s")
     return token if won else None
 
 
@@ -125,7 +126,7 @@ def claim_next(conn, agent, ttl=900):
 
 def note(conn, task_id, agent, text):
     with tx(conn):
-        log(conn, task_id, agent, "note", text)
+        log(conn, task_id, agent, NOTE, text)
 
 
 def _owned(conn, task_id, agent, sets, params, kind, text, token=None):
@@ -142,18 +143,18 @@ def _owned(conn, task_id, agent, sets, params, kind, text, token=None):
 
 
 def beat(conn, task_id, agent, ttl=900, token=None):
-    return _owned(conn, task_id, agent, "claim_expires = ?", (now() + ttl,), "beat", f"for {ttl:g}s", token)
+    return _owned(conn, task_id, agent, "claim_expires = ?", (now() + ttl,), BEAT, f"for {ttl:g}s", token)
 
 
 def done(conn, task_id, agent, result, token=None):
     sets = "status = 'done', result = ?, claim_expires = NULL"
-    return _owned(conn, task_id, agent, sets, (result,), "done", result, token)
+    return _owned(conn, task_id, agent, sets, (result,), DONE, result, token)
 
 
-def release(conn, task_id, agent, reason="", kind="released", token=None):
+def release(conn, task_id, agent, reason="", kind=RELEASED, token=None):
     """Hand a task back. kind='failed' also counts as an attempt."""
     sets = "status = 'ready', claimed_by = NULL, claim_expires = NULL, attempts = attempts + ?"
-    return _owned(conn, task_id, agent, sets, (int(kind == "failed"),), kind, reason, token)
+    return _owned(conn, task_id, agent, sets, (int(kind == FAILED),), kind, reason, token)
 
 
 def fan_out(conn, title, body, agents, **kw):
@@ -170,7 +171,7 @@ def fan_out(conn, title, body, agents, **kw):
         # so a running dispatcher never sees a task of the group without its fanout, and a crash leaves none of it.
         conn.execute("UPDATE tasks SET fanout = ? WHERE id = ?", (ids[0], ids[0]))
         for task_id in ids:
-            log(conn, task_id, kw.get("by", ME), "fan-out", "with " + ", ".join(i for i in ids if i != task_id))
+            log(conn, task_id, kw.get("by", ME), FAN_OUT, "with " + ", ".join(i for i in ids if i != task_id))
     return ids
 
 
@@ -196,7 +197,7 @@ def approve(conn, task_id, by=ME):
         ok = conn.execute("UPDATE tasks SET held = 0, updated_at = ? WHERE id = ? AND held = 1",
                           (now(), task_id)).rowcount == 1
         if ok:
-            log(conn, task_id, by, "approved", f"brief {brief_hash(task)}")
+            log(conn, task_id, by, APPROVED, f"brief {brief_hash(task)}")
     return ok
 
 
@@ -213,7 +214,7 @@ def cancel(conn, task_id, by=ME, reason=""):
             {"now": now(), "id": task_id},
         ).rowcount == 1
         if ok:
-            log(conn, task_id, by, "cancelled", reason)
+            log(conn, task_id, by, CANCELLED, reason)
     return ok
 
 
@@ -226,14 +227,34 @@ def reopen(conn, task_id, by=ME):
         ).rowcount == 1
         if ok:
             # Forget earlier failures so every agent may try again.
-            conn.execute("UPDATE events SET kind = 'failed-before-reopen' WHERE task_id = ? AND kind = 'failed'", (task_id,))
-            log(conn, task_id, by, "reopened")
+            conn.execute("UPDATE events SET kind = ? WHERE task_id = ? AND kind = ?",
+                         (FAILED_BEFORE_REOPEN, task_id, FAILED))
+            log(conn, task_id, by, REOPENED)
     return ok
 
 
 def last_session(conn, task_id, agent=None):
     """(agent, session ID) of the latest run on a task that left one, or (None, None)."""
     row = conn.execute(
-        "SELECT agent, text FROM events WHERE task_id = ? AND kind = 'session' AND (? IS NULL OR agent = ?) "
-        "ORDER BY id DESC LIMIT 1", (task_id, agent, agent)).fetchone()
+        "SELECT agent, text FROM events WHERE task_id = ? AND kind = ? AND (? IS NULL OR agent = ?) "
+        "ORDER BY id DESC LIMIT 1", (task_id, SESSION, agent, agent)).fetchone()
     return (row["agent"], row["text"]) if row else (None, None)
+
+
+def failed_agents(conn, task_id):
+    """The agents that have failed this task, so a rerouted task does not go back to them."""
+    return {r["agent"] for r in conn.execute(
+        "SELECT agent FROM events WHERE task_id = ? AND kind = ?", (task_id, FAILED))}
+
+
+def attempt_number(conn, task_id):
+    """How many claims this task has had, for naming the next run's trace."""
+    return conn.execute("SELECT count(*) FROM events WHERE task_id = ? AND kind = ?",
+                        (task_id, CLAIMED)).fetchone()[0]
+
+
+def notes_for_prompt(conn, task_id):
+    """The notes and failures earlier agents left, oldest first, for the next agent's prompt."""
+    return conn.execute(
+        "SELECT agent, kind, text FROM events WHERE task_id = ? AND text != '' "
+        "AND kind IN (?, ?, ?, ?) ORDER BY id", (task_id, NOTE, FAILED, LIMITED, RELEASED)).fetchall()

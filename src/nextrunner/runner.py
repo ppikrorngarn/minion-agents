@@ -11,16 +11,12 @@ import time
 from pathlib import Path
 
 from . import paths
-from .agents import command_for
-from .board import last_session
+from .board import last_session, notes_for_prompt
 from .db import get
+from .routing import command_for
 
 def build_prompt(conn, task, agent, cwd, resuming=False):
-    notes = conn.execute(
-        "SELECT agent, kind, text FROM events WHERE task_id = ? AND text != '' "
-        "AND kind IN ('note', 'failed', 'limited', 'released') ORDER BY id",
-        (task["id"],),
-    ).fetchall()
+    notes = notes_for_prompt(conn, task["id"])
     history = "\n".join(f"- {n['agent']} ({n['kind']}): {n['text']}" for n in notes) or "- none"
     limits = (f"You may change files inside {cwd}. Do not push, publish, send or delete anything outside it."
               if task["edit"] else "This task is read-only. Do not change, create or delete any file.")

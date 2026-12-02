@@ -2,7 +2,7 @@
 import time
 from collections import Counter
 
-from .db import now
+from .db import DONE, now
 
 def stamp(t):
     return time.strftime("%m-%d %H:%M:%S", time.localtime(t))
@@ -50,7 +50,7 @@ def for_whom(task):
 
 def event_text(event):
     """The event's text, blank for a done event: the result is shown on its own."""
-    return "" if event["kind"] == "done" else event["text"]
+    return "" if event["kind"] == DONE else event["text"]
 
 
 def render_task(conn, task):

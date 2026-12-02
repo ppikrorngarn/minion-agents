@@ -59,6 +59,26 @@ CREATE TABLE IF NOT EXISTS agents (
 # and nobody is holding it back for approval.
 CLAIMABLE = "held = 0 AND (status = 'ready' OR (status = 'running' AND claim_expires < :now))"
 
+# Event kinds, named once: every write to the events table and every read of it uses these.
+CREATED = "created"
+CLAIMED = "claimed"
+NOTE = "note"
+BEAT = "beat"
+DONE = "done"
+RELEASED = "released"
+FAILED = "failed"
+FAILED_BEFORE_REOPEN = "failed-before-reopen"  # a failure reopen forgot, kept so the history stays readable
+LIMITED = "limited"
+BLOCKED = "blocked"
+SESSION = "session"
+RUN = "run"
+COMMIT = "commit"
+HOOK = "hook"
+APPROVED = "approved"
+CANCELLED = "cancelled"
+REOPENED = "reopened"
+FAN_OUT = "fan-out"
+
 
 def now():
     return time.time()
