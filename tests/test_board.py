@@ -453,6 +453,7 @@ class EditLevelTest(Base):
         old_path = str(Path(self.tmp.name) / "old.db")
         old = db.connect(old_path)
         old.execute("ALTER TABLE tasks DROP COLUMN edit")
+        old.execute("PRAGMA user_version = 0")  # a board made before --edit predates schema versions
         old.close()
         conn = db.connect(old_path)
         self.addCleanup(conn.close)
@@ -732,6 +733,139 @@ class CancelTest(Base):
         before = path.with_name("old.db.before-cancel").stat().st_mtime
         db.connect(str(path)).close()
         self.assertEqual(path.with_name("old.db.before-cancel").stat().st_mtime, before)
+
+    def test_backup_before_cancel_includes_rows_still_in_the_wal(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.execute("PRAGMA journal_mode = WAL")
+        old.executescript(db.SCHEMA.replace("'blocked', 'cancelled'", "'blocked'"))
+        old.execute("INSERT INTO tasks (id, title, created_by, created_at, updated_at, status, result) "
+                    "VALUES ('t_old1', 'kept', 'human', 1, 1, 'done', 'the answer')")
+        old.commit()  # committed, but still only in old.db-wal: nothing checkpointed it into the main file
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        old.close()
+        backup = sqlite3.connect(path.with_name("old.db.before-cancel"))
+        self.addCleanup(backup.close)
+        self.assertEqual(backup.execute("SELECT result FROM tasks WHERE id = 't_old1'").fetchone()[0], "the answer")
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_backup_before_cancel_is_private_before_sqlite_opens_it(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace("'blocked', 'cancelled'", "'blocked'"))
+        old.commit(); old.close()
+        real_connect, modes = sqlite3.connect, []
+        def watching_connect(target, *args, **kwargs):
+            if str(target).endswith(".before-cancel.tmp"):
+                modes.append(Path(target).stat().st_mode & 0o777)
+            return real_connect(target, *args, **kwargs)
+        with mock.patch.object(db.sqlite3, "connect", watching_connect):
+            conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertEqual(modes, [0o600])  # already private when the copy starts
+        self.assertEqual(path.with_name("old.db.before-cancel").stat().st_mode & 0o777, 0o600)
+
+    def test_failed_backup_leaves_nothing_and_the_next_open_makes_a_full_one(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace("'blocked', 'cancelled'", "'blocked'"))
+        old.execute("INSERT INTO tasks (id, title, created_by, created_at, updated_at, status, result) "
+                    "VALUES ('t_old1', 'kept', 'human', 1, 1, 'done', 'the answer')")
+        old.commit(); old.close()
+        backup = path.with_name("old.db.before-cancel")
+        real_connect = sqlite3.connect
+        def failing_connect(target, *args, **kwargs):
+            conn = real_connect(target, *args, **kwargs)
+            if Path(target) == path and not kwargs:  # widen_status's reader, not the board itself
+                conn = mock.Mock(wraps=conn)
+                conn.backup.side_effect = sqlite3.OperationalError("disk I/O error")
+            return conn
+        with mock.patch.object(db.sqlite3, "connect", failing_connect):
+            with self.assertRaises(sqlite3.OperationalError):
+                db.connect(str(path))
+        self.assertFalse(backup.exists())
+        tmp = backup.with_name(backup.name + ".tmp")
+        self.assertFalse(tmp.exists())
+        tmp.write_text("leftover from a failed try")  # must not be mistaken for the copy
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertFalse(tmp.exists())
+        copy = sqlite3.connect(backup)
+        self.addCleanup(copy.close)
+        self.assertEqual(copy.execute("SELECT result FROM tasks WHERE id = 't_old1'").fetchone()[0], "the answer")
+
+
+def opener(db_path, barrier, results):
+    barrier.wait()  # both openers go for the same old board at the same moment
+    conn = db.connect(db_path)
+    results.put(conn.execute("PRAGMA user_version").fetchone()[0])
+    conn.close()
+
+
+class MigrationTest(Base):
+    """Schema upgrades are numbered steps; two processes opening an old board take turns."""
+
+    def test_new_board_is_stamped_with_the_current_version(self):
+        self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+
+    def test_a_built_board_without_a_version_is_left_alone(self):
+        # A board made just before versions were kept: fully built, but user_version is 0.
+        self.conn.execute("PRAGMA user_version = 0")
+        db.connect(self.db_path).close()
+        self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+        self.assertFalse(Path(self.db_path).with_name("board.db.before-cancel").exists())
+
+    def test_a_board_stamped_partway_still_gets_the_later_steps(self):
+        # user_version 3: edit, claim_token and commit_changes are done; the rest is not.
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace("'blocked', 'cancelled'", "'blocked'")
+                          .replace("    follows       TEXT,\n", "")
+                          .replace("    held          INTEGER NOT NULL DEFAULT 0,\n", "")
+                          .replace("    fanout        TEXT,\n", ""))
+        old.execute("PRAGMA user_version = 3")
+        old.commit()
+        self.assertFalse({"follows", "held", "fanout"} & {c[1] for c in old.execute("PRAGMA table_info(tasks)")})
+        old.close()
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+        self.assertTrue({"follows", "held", "fanout"} <= {c["name"] for c in conn.execute("PRAGMA table_info(tasks)")})
+        self.assertIn("'cancelled'", conn.execute("SELECT sql FROM sqlite_master WHERE name = 'tasks'").fetchone()["sql"])
+
+    def test_a_board_at_the_last_version_runs_only_a_newly_added_step(self):
+        spies = [mock.Mock(wraps=step) for step in db.MIGRATIONS]
+        extra = mock.Mock()
+        with mock.patch.object(db, "MIGRATIONS", spies + [extra]):
+            db.connect(self.db_path).close()  # the board is already at SCHEMA_VERSION
+        self.assertEqual([s.call_count for s in spies], [0] * db.SCHEMA_VERSION)
+        extra.assert_called_once()
+        self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION + 1)
+
+    def test_two_openers_upgrade_an_old_board_at_once(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace("'blocked', 'cancelled'", "'blocked'")
+                          .replace("    fanout        TEXT,\n", ""))
+        old.execute("INSERT INTO tasks (id, title, created_by, created_at, updated_at) "
+                    "VALUES ('t_old1', 'kept', 'human', 1, 1)")
+        old.commit(); old.close()
+        ctx = multiprocessing.get_context("spawn")
+        barrier, results = ctx.Barrier(2), ctx.Queue()
+        procs = [ctx.Process(target=opener, args=(str(path), barrier, results)) for _ in range(2)]
+        for proc in procs:
+            proc.start()
+        versions = [results.get(timeout=60) for _ in procs]
+        for proc in procs:
+            proc.join()
+        self.assertEqual([proc.exitcode for proc in procs], [0, 0])  # neither lost with "duplicate column name"
+        self.assertEqual(versions, [db.SCHEMA_VERSION, db.SCHEMA_VERSION])
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertEqual(db.get(conn, "t_old1")["title"], "kept")
+        self.assertIn("fanout", {c["name"] for c in conn.execute("PRAGMA table_info(tasks)")})
+        self.assertTrue(path.with_name("old.db.before-cancel").exists())
 
 
 class HooksTest(Base):
