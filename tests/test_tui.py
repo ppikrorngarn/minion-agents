@@ -11,7 +11,7 @@ from unittest import mock
 from rich.console import Console
 from textual.widgets import DataTable
 
-from nextrunner import agents, board, db, tui, view
+from nextrunner import board, db, routing, tui, view
 
 
 def table_text(widget):
@@ -294,13 +294,13 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(app.screen, tui.PauseScreen)
             await pilot.click("#pause-btn")
             await pilot.pause()
-            self.assertFalse(agents.is_up(self.conn, "alpha"))
+            self.assertFalse(routing.is_up(self.conn, "alpha"))
             self.assertIn("◌ alpha resting", text_of(app.query_one("#agents")))
             await pilot.press("p")
             await pilot.pause()
             await pilot.click("#resume-btn")
             await pilot.pause()
-            self.assertTrue(agents.is_up(self.conn, "alpha"))
+            self.assertTrue(routing.is_up(self.conn, "alpha"))
 
     async def test_pause_refuses_a_bad_minutes_value_with_a_toast(self):
         app = self.app()
@@ -317,7 +317,7 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.click("#pause-btn")
                 await pilot.pause()
                 self.assertIsInstance(app.screen, tui.PauseScreen)  # stays on the form to fix the value
-                self.assertTrue(agents.is_up(self.conn, "alpha"))  # nothing was paused
+                self.assertTrue(routing.is_up(self.conn, "alpha"))  # nothing was paused
                 self.assertTrue(any("minutes" in m for m in toasts), bad)
                 await pilot.press("escape")  # close the form so the next value gets a fresh button
                 await pilot.pause()

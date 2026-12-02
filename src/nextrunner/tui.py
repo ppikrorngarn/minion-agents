@@ -21,12 +21,13 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, Markdown, Select, Static
 
 from . import paths
-from .agents import is_up, set_down, set_up
 from .board import approve, cancel, reopen
 from .config import ConfigError, load_config
-from .db import get
+from .db import APPROVED, BEAT, BLOCKED, CANCELLED, CLAIMED, COMMIT, CREATED, DONE, FAILED, FAN_OUT, HOOK, LIMITED, \
+    NOTE, REOPENED, RELEASED, RUN, SESSION, get
 from .dispatcher import self_command
 from .forms import add_from_answers
+from .routing import is_up, set_down, set_up
 from .view import CHIP_ORDER, agent_status, ago, board_view, event_text, holder_of, latest_events, level_of, row_cells, \
     stamp
 
@@ -34,10 +35,10 @@ ICONS = {"running": "●", "STALE": "◐", "expired": "◌", "ready": "○", "he
          "cancelled": "–"}
 STATE_STYLE = {"running": "cyan", "blocked": "red", "expired": "yellow", "STALE": "bold yellow", "done": "green",
                "ready": "", "held": "magenta", "cancelled": "dim"}
-KIND_STYLE = {"created": "dim", "claimed": "cyan", "note": "yellow", "done": "green", "failed": "red",
-              "limited": "yellow", "blocked": "red", "commit": "magenta", "reopened": "cyan", "released": "dim",
-              "beat": "dim", "session": "dim", "approved": "green", "fan-out": "dim", "cancelled": "dim", "hook": "red",
-              "run": "dim"}
+KIND_STYLE = {CREATED: "dim", CLAIMED: "cyan", NOTE: "yellow", DONE: "green", FAILED: "red",
+              LIMITED: "yellow", BLOCKED: "red", COMMIT: "magenta", REOPENED: "cyan", RELEASED: "dim",
+              BEAT: "dim", SESSION: "dim", APPROVED: "green", FAN_OUT: "dim", CANCELLED: "dim", HOOK: "red",
+              RUN: "dim"}
 LEVELS = [("read only", "r"), ("edit files in the folder", "e"), ("edit, and the dispatcher commits", "c")]
 DEFAULT_THEME = "tokyo-night"
 NARROW = 110  # below this many columns the detail pane moves under the task list

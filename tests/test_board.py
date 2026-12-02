@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from nextrunner import agents, board, cli, config, db, dispatcher, forms, runner, view
+from nextrunner import agents, board, cli, config, db, dispatcher, forms, limits, routing, runner, view
 
 PY = sys.executable
 OK = {"cmd": [PY, "-c", "print('reply from a working agent')"]}
@@ -113,6 +113,42 @@ class BoardTest(Base):
         self.assertTrue(board.release(self.conn, t, "alpha", "need a human"))
         self.assertEqual(self.status(t), "ready")
 
+    def test_failed_agents_names_who_failed_and_reopen_forgets_them(self):
+        t = board.add(self.conn, "who failed")
+        board.claim(self.conn, t, "alpha")
+        board.release(self.conn, t, "alpha", "segfault in tool", kind="failed")
+        board.claim(self.conn, t, "beta")
+        board.release(self.conn, t, "beta", "out of credits", kind="limited")  # a limit is not a failure
+        self.assertEqual(board.failed_agents(self.conn, t), {"alpha"})
+        board.claim(self.conn, t, "beta")
+        board.done(self.conn, t, "beta", "finished")
+        self.assertTrue(board.reopen(self.conn, t))
+        self.assertEqual(board.failed_agents(self.conn, t), set())  # every agent may try again
+
+    def test_attempt_number_counts_claims(self):
+        t = board.add(self.conn, "count the claims")
+        self.assertEqual(board.attempt_number(self.conn, t), 0)
+        board.claim(self.conn, t, "alpha")
+        board.release(self.conn, t, "alpha", "segfault in tool", kind="failed")
+        board.claim(self.conn, t, "beta")
+        self.assertEqual(board.attempt_number(self.conn, t), 2)
+
+    def test_notes_for_prompt_keeps_notes_and_failures_in_order(self):
+        t = board.add(self.conn, "handoff")
+        board.note(self.conn, t, "human", "the branch is fix/login")
+        board.claim(self.conn, t, "alpha")
+        board.release(self.conn, t, "alpha", "segfault in tool", kind="failed")
+        board.claim(self.conn, t, "beta")
+        board.release(self.conn, t, "beta", "out of credits", kind="limited")
+        board.claim(self.conn, t, "gamma")
+        board.release(self.conn, t, "gamma", "need a human")
+        board.note(self.conn, t, "gamma", "")  # an empty note says nothing, so it is left out
+        rows = [(r["agent"], r["kind"], r["text"]) for r in board.notes_for_prompt(self.conn, t)]
+        self.assertEqual(rows, [("human", "note", "the branch is fix/login"),
+                                ("alpha", "failed", "segfault in tool"),
+                                ("beta", "limited", "out of credits"),
+                                ("gamma", "released", "need a human")])
+
     def test_events_are_indexed_by_task(self):
         sql = self.conn.execute("SELECT sql FROM sqlite_master WHERE name = 'events_task'").fetchone()["sql"]
         self.assertIn("events(task_id, at)", sql)
@@ -159,7 +195,7 @@ class DispatchTest(Base):
         self.dispatch({"alpha": LIMITED, "beta": OK})
         self.assertEqual((self.status(t), db.get(self.conn, t)["claimed_by"]), ("done", "beta"))
         self.assertIn(("alpha", "limited"), self.kinds(t))
-        self.assertFalse(agents.is_up(self.conn, "alpha"))
+        self.assertFalse(routing.is_up(self.conn, "alpha"))
         self.assertEqual(db.get(self.conn, t)["attempts"], 0)  # a limit is not the task's fault
         # While alpha rests, new work goes straight to beta without trying alpha.
         t2 = board.add(self.conn, "next task")
@@ -184,7 +220,7 @@ class DispatchTest(Base):
         t = board.add(self.conn, "always breaks", to="alpha", strict=True)
         self.dispatch({"alpha": BROKEN, "beta": OK})
         task = db.get(self.conn, t)
-        self.assertEqual((task["status"], task["attempts"]), ("blocked", agents.MAX_ATTEMPTS))
+        self.assertEqual((task["status"], task["attempts"]), ("blocked", limits.MAX_ATTEMPTS))
 
     def test_task_blocks_when_every_agent_fails_then_reopens(self):
         t = board.add(self.conn, "nobody can do this")
@@ -252,7 +288,7 @@ class DispatchTest(Base):
         self.assertIn(("alpha", "limited"), self.kinds(t))
         self.assertNotIn(("alpha", "failed"), self.kinds(t))
         self.assertEqual(db.get(self.conn, t)["attempts"], 0)
-        self.assertFalse(agents.is_up(self.conn, "alpha"))
+        self.assertFalse(routing.is_up(self.conn, "alpha"))
 
     def flaky_agent(self, failures, message="Selected model is at capacity. Please try a different model."):
         """An agent that prints `message` and fails the first `failures` times, then answers."""
@@ -270,13 +306,13 @@ class DispatchTest(Base):
 
         def nap(seconds):  # stands in for time.sleep: the rest is over when the pass looks again
             naps.append(seconds)
-            agents.set_up(self.conn, "alpha")
+            routing.set_up(self.conn, "alpha")
         dispatcher.dispatch(self.conn, agents={"alpha": self.flaky_agent(1)}, timeout=30, say=lambda l: None, sleep=nap)
         self.assertEqual(self.status(t), "done")
         self.assertEqual(db.get(self.conn, t)["result"], "answer after 1 busy errors")
         self.assertEqual(db.get(self.conn, t)["attempts"], 0)
         self.assertEqual(len(naps), 1)
-        self.assertLessEqual(naps[0], agents.TRANSIENT_MIN * 60 + 1)
+        self.assertLessEqual(naps[0], limits.TRANSIENT_MIN * 60 + 1)
         self.assertEqual([k for a, k in self.kinds(t) if a == "alpha"], ["claimed", "run", "limited", "claimed", "run", "done"])
 
     def test_busy_error_reroutes_a_task_for_anyone_and_rests_briefly(self):
@@ -285,7 +321,7 @@ class DispatchTest(Base):
         self.dispatch({"alpha": self.flaky_agent(5), "beta": OK})
         self.assertEqual((self.status(t), db.get(self.conn, t)["claimed_by"]), ("done", "beta"))
         row = self.conn.execute("SELECT down_until, reason FROM agents WHERE name = 'alpha'").fetchone()
-        self.assertLessEqual(row["down_until"] - before, agents.TRANSIENT_MIN * 60 + 5)
+        self.assertLessEqual(row["down_until"] - before, limits.TRANSIENT_MIN * 60 + 5)
         self.assertEqual(row["reason"], "Selected model is at capacity. Please try a different model.")
 
     def test_three_busy_errors_in_a_pass_count_as_a_real_limit(self):
@@ -293,12 +329,12 @@ class DispatchTest(Base):
         before = db.now()
         said = []
         dispatcher.dispatch(self.conn, agents={"alpha": self.flaky_agent(9)}, timeout=30, say=said.append,
-                            sleep=lambda s: agents.set_up(self.conn, "alpha"))
+                            sleep=lambda s: routing.set_up(self.conn, "alpha"))
         self.assertEqual(self.status(t), "ready")
         self.assertEqual(db.get(self.conn, t)["attempts"], 0)
-        self.assertEqual(self.kinds(t).count(("alpha", "limited")), agents.TRANSIENT_HITS)
+        self.assertEqual(self.kinds(t).count(("alpha", "limited")), limits.TRANSIENT_HITS)
         row = self.conn.execute("SELECT down_until FROM agents WHERE name = 'alpha'").fetchone()
-        self.assertGreater(row["down_until"] - before, agents.COOLDOWN_MIN * 60 - 5)
+        self.assertGreater(row["down_until"] - before, limits.COOLDOWN_MIN * 60 - 5)
         self.assertTrue(any("waiting" in line and "run dispatch again" in line for line in said), said)
 
     def test_quota_error_leaves_the_task_for_the_next_pass(self):
@@ -316,7 +352,7 @@ class DispatchTest(Base):
         t = board.add(self.conn, "plain failure")
         self.dispatch({"alpha": {"cmd": [PY, "-c", script]}, "beta": OK})
         self.assertIn(("alpha", "failed"), self.kinds(t))
-        self.assertTrue(agents.is_up(self.conn, "alpha"))
+        self.assertTrue(routing.is_up(self.conn, "alpha"))
         failure = [e["text"] for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'failed'", (t,))][0]
         self.assertEqual(failure, "noise\nsegfault in tool")
 
@@ -401,32 +437,32 @@ class LimitTextTest(unittest.TestCase):
     def test_limit_and_login_messages_match(self):
         for text in self.RESTING:
             with self.subTest(text=text):
-                self.assertRegex(text, agents.LIMIT_RE)
-                self.assertIn(agents.classify(text), ("limited", "transient"))
+                self.assertRegex(text, limits.LIMIT_RE)
+                self.assertIn(limits.classify(text), ("limited", "transient"))
 
     def test_ordinary_failures_do_not_match(self):
         for text in self.FAILING:
             with self.subTest(text=text):
-                self.assertNotRegex(text, agents.LIMIT_RE)
-                self.assertIsNone(agents.classify(text))
+                self.assertNotRegex(text, limits.LIMIT_RE)
+                self.assertIsNone(limits.classify(text))
 
     def test_busy_errors_are_transient(self):
         for text in self.TRANSIENT:
             with self.subTest(text=text):
-                self.assertEqual(agents.classify(text), "transient")
+                self.assertEqual(limits.classify(text), "transient")
 
     def test_quota_and_login_errors_are_not_transient(self):
         hard = [t for t in self.RESTING if t not in self.TRANSIENT]
         self.assertTrue(hard)
         for text in hard:
             with self.subTest(text=text):
-                self.assertEqual(agents.classify(text), "limited")
+                self.assertEqual(limits.classify(text), "limited")
 
     def test_reason_is_the_matching_line(self):
         text = "Reading additional input from stdin...\n" + "diff --git a/x b/x\n" * 50 + \
                '{"type":"turn.failed","error":{"message":"Selected model is at capacity."}}'
-        self.assertEqual(agents.limit_reason(text), '{"type":"turn.failed","error":{"message":"Selected model is at capacity."}}')
-        self.assertEqual(agents.limit_reason("x" * 500 + " quota"), ("x" * 500 + " quota")[:200])
+        self.assertEqual(limits.limit_reason(text), '{"type":"turn.failed","error":{"message":"Selected model is at capacity."}}')
+        self.assertEqual(limits.limit_reason("x" * 500 + " quota"), ("x" * 500 + " quota")[:200])
 
 
 class EditLevelTest(Base):
@@ -557,7 +593,7 @@ class JobsTest(Base):
             # takes the limited task first depends on timing, so count failures instead of assuming.
             failures = sum(kind == "failed" for _, kind in self.kinds(t))
             self.assertEqual(db.get(self.conn, t)["attempts"], failures)
-        self.assertFalse(agents.is_up(self.conn, "alpha"))
+        self.assertFalse(routing.is_up(self.conn, "alpha"))
         self.assertIn(("alpha", "limited"), self.kinds(limited))
         self.assertIn(("gamma", "failed"), self.kinds(broken))
 
@@ -565,7 +601,7 @@ class JobsTest(Base):
         t = board.add(self.conn, "always breaks", to="alpha", strict=True)
         other = board.add(self.conn, "fine")
         self.run_jobs({"alpha": BROKEN, "beta": OK}, jobs=2)
-        self.assertEqual((self.status(t), db.get(self.conn, t)["attempts"]), ("blocked", agents.MAX_ATTEMPTS))
+        self.assertEqual((self.status(t), db.get(self.conn, t)["attempts"]), ("blocked", limits.MAX_ATTEMPTS))
         self.assertEqual(self.status(other), "done")
 
     def test_lost_claim_is_still_dropped_with_jobs(self):
@@ -1835,7 +1871,7 @@ class WatchTest(Base):
         board.claim(self.conn, lost, "gamma", ttl=0.01)
         # The quiet task's last event was 20 minutes ago.
         self.conn.execute("UPDATE events SET at = at - 1200 WHERE task_id = ?", (quiet,))
-        agents.set_down(self.conn, "delta", 30, "You've hit your usage limit")
+        routing.set_down(self.conn, "delta", 30, "You've hit your usage limit")
         time.sleep(0.05)
         screen = view.render_status(self.conn, stale_min=15, width=200)
         line = {t: next(l for l in screen.splitlines() if l.startswith(t)) for t in (quiet, lively, lost, waiting)}
@@ -1968,7 +2004,7 @@ class AgentsCommandTest(Base):
     def test_shows_a_resting_agent_and_expanded_commands(self):
         path = Path(self.tmp.name) / "agents.json"
         path.write_text('{"alpha": {"cmd": ["x", "--flag"], "cmd_edit": ["y"]}}')
-        agents.set_down(self.conn, "alpha", 30, "You've hit your usage limit")
+        routing.set_down(self.conn, "alpha", 30, "You've hit your usage limit")
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(path)}), \
                 contextlib.redirect_stdout(out):
@@ -1997,13 +2033,13 @@ class DownUpTest(Base):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0], 0)
         with mock.patch.dict(os.environ, self.env):
             cli.main(["down", "alpha", "--minutes", "5"])
-        self.assertFalse(agents.is_up(self.conn, "alpha"))
+        self.assertFalse(routing.is_up(self.conn, "alpha"))
 
     def test_up_clears_a_rest_row_even_for_a_name_not_in_agents_json(self):
-        agents.set_down(self.conn, "gone", 60, "removed from agents.json")
+        routing.set_down(self.conn, "gone", 60, "removed from agents.json")
         with mock.patch.dict(os.environ, self.env):
             cli.main(["up", "gone"])
-        self.assertTrue(agents.is_up(self.conn, "gone"))
+        self.assertTrue(routing.is_up(self.conn, "gone"))
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0], 0)
         self.assertIn("has no rest row", self.refused("up", "typo"))
 
@@ -2064,9 +2100,9 @@ class CliCommandsTest(Base):
         path.write_text('{"alpha": {"cmd": ["x"]}}')
         with mock.patch.dict(os.environ, {"NEXTRUNNER_AGENTS": str(path)}):
             self.cli("down", "alpha", "--minutes", "30", "--reason", "resting")
-            self.assertFalse(agents.is_up(self.conn, "alpha"))
+            self.assertFalse(routing.is_up(self.conn, "alpha"))
             self.cli("up", "alpha")
-            self.assertTrue(agents.is_up(self.conn, "alpha"))
+            self.assertTrue(routing.is_up(self.conn, "alpha"))
 
     def test_show_json_has_the_events(self):
         t = board.add(self.conn, "shown")
@@ -2260,7 +2296,7 @@ class UiHelpersTest(Base):
     def test_agent_line_counts_running_tasks(self):
         t = board.add(self.conn, "busy", to="alpha")
         board.claim(self.conn, t, "alpha", ttl=600)
-        agents.set_down(self.conn, "beta", 30)
+        routing.set_down(self.conn, "beta", 30)
         _, rows, _ = view.board_view(self.conn)
         status = view.agent_status(self.conn, {"alpha": {"parallel": 2}, "beta": {}}, rows)
         self.assertEqual([(a["name"], a["up"], a["running"], a["parallel"]) for a in status],

@@ -6,11 +6,12 @@ import time
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
-from .agents import COOLDOWN_MIN, TRANSIENT_HITS, TRANSIENT_MIN, classify, limit_reason, outside_roots, pick_agent, \
-    rest_ends, set_down
-from .board import claim, done, last_session, release
+from .agents import outside_roots
+from .board import attempt_number, claim, done, last_session, release
 from .config import load_config
-from .db import CLAIMABLE, board_dir, get, log, now, tx
+from .db import BLOCKED, CLAIMABLE, COMMIT, DONE, FAILED, HOOK, LIMITED, RUN, SESSION, board_dir, get, log, now, tx
+from .limits import COOLDOWN_MIN, LIMIT_HIT, TRANSIENT, TRANSIENT_HITS, TRANSIENT_MIN, classify, limit_reason
+from .routing import pick_agent, rest_ends, set_down
 from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, reset_stop, run_agent, run_hook, \
     stop_all
 
@@ -65,7 +66,7 @@ class Pass:
         problem = run_hook(self.hooks[kind], get(self.conn, task_id), agent, kind, text)
         if problem:
             with tx(self.conn):
-                log(self.conn, task_id, "dispatcher", "hook", problem)
+                log(self.conn, task_id, "dispatcher", HOOK, problem)
             self.say(f"{task_id} {problem}")
 
     def block(self, task, why):
@@ -82,9 +83,9 @@ class Pass:
                 f"WHERE id = :id AND {CLAIMABLE}", {"now": now(), "id": task["id"]}).rowcount == 1
             if not changed:
                 return
-            log(self.conn, task["id"], "dispatcher", "blocked", text)
+            log(self.conn, task["id"], "dispatcher", BLOCKED, text)
         self.say(f"{task['id']} {why}")
-        self.fire("blocked", task["id"], task["assignee"] or "", text)
+        self.fire(BLOCKED, task["id"], task["assignee"] or "", text)
 
     def start(self, task, agent):
         """Claim a task for `agent` and submit its run. True when a run started, False when the claim was lost."""
@@ -99,8 +100,7 @@ class Pass:
         cmd, session = command_and_session(conn, task, agent, spec)
         if session:
             self.say(f"{task_id} resumes {agent} session {session}")
-        attempt = conn.execute("SELECT count(*) FROM events WHERE task_id = ? AND kind = 'claimed'",
-                               (task_id,)).fetchone()[0]
+        attempt = attempt_number(conn, task_id)
         trace = self.board / "runs" / task_id / f"{attempt}-{agent}.log"
         future = self.pool.submit(run_agent, cmd, spec.get("reply", "stdout"),
                                   build_prompt(conn, task, agent, cwd, resuming=bool(session)), cwd, self.board,
@@ -125,9 +125,9 @@ class Pass:
         try:
             with tx(self.conn):
                 if line:
-                    log(self.conn, task_id, agent, "run", line)
+                    log(self.conn, task_id, agent, RUN, line)
                 if session and session != last_session(self.conn, task_id, agent)[1]:
-                    log(self.conn, task_id, agent, "session", session)
+                    log(self.conn, task_id, agent, SESSION, session)
             if ok:
                 if done(self.conn, task_id, agent, text, token):
                     self.say(f"{task_id} done by {agent}")
@@ -135,28 +135,28 @@ class Pass:
                     if task["commit_changes"]:
                         outcome = commit_changes(task, agent, before, text)
                         with tx(self.conn):
-                            log(self.conn, task_id, "dispatcher", "commit", outcome)
+                            log(self.conn, task_id, "dispatcher", COMMIT, outcome)
                         self.say(f"{task_id} commit: {outcome}")
-                    self.fire("done", task_id, agent, text)
+                    self.fire(DONE, task_id, agent, text)
                 else:
                     self.say(f"{task_id} result from {agent} was dropped: the claim was lost")
                 return None
             kind = classify(text)
-            if kind == "transient":
+            if kind == TRANSIENT:
                 self.flaky[agent] += 1
                 if self.flaky[agent] >= TRANSIENT_HITS:
-                    kind = "limited"  # busy this often is as good as out of quota: rest it properly
+                    kind = LIMIT_HIT  # busy this often is as good as out of quota: rest it properly
             if kind:
-                minutes = TRANSIENT_MIN if kind == "transient" else COOLDOWN_MIN
+                minutes = TRANSIENT_MIN if kind == TRANSIENT else COOLDOWN_MIN
                 reason = limit_reason(text)
                 set_down(self.conn, agent, minutes, reason)
-                release(self.conn, task_id, agent, text, kind="limited", token=token)
+                release(self.conn, task_id, agent, text, kind=LIMITED, token=token)
                 self.say(f"{task_id} {agent} resting until {clock(now() + minutes * 60)} ({minutes} min): {reason}")
-                self.fire("limited", task_id, agent, reason)
+                self.fire(LIMITED, task_id, agent, reason)
             else:
-                release(self.conn, task_id, agent, text, kind="failed", token=token)
+                release(self.conn, task_id, agent, text, kind=FAILED, token=token)
                 self.say(f"{task_id} {agent} failed, rerouting")
-                self.fire("failed", task_id, agent, text)
+                self.fire(FAILED, task_id, agent, text)
             return task_id
         except sqlite3.OperationalError as err:
             self.say(f"{task_id} board write failed ({err}); the task keeps its claim until it expires")
