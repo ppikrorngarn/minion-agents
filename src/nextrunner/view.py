@@ -2,7 +2,6 @@
 import time
 from collections import Counter
 
-from .agents import is_up
 from .db import now
 
 def stamp(t):
@@ -34,35 +33,57 @@ def task_events(conn, task_id):
     return conn.execute("SELECT * FROM events WHERE task_id = ? ORDER BY id", (task_id,)).fetchall()
 
 
-def print_task(conn, task):
-    print(f"{task['id']}  {task['title']}")
-    print(f"  status:   {shown_status(task)}" + (f" (held by {task['claimed_by']})" if task["status"] == "running" else ""))
-    print(f"  for:      {task['assignee'] or 'anyone'}{' (strict)' if task['strict'] else ''}")
-    may = "edit files in its folder" if task["edit"] else "read only"
-    print(f"  may:      {may}{'; the dispatcher commits the changes' if task['commit_changes'] else ''}")
-    print(f"  folder:   {task['cwd'] or '-'}")
+def level_of(task):
+    """What the agent may do: read, edit, or commit (edit, and the dispatcher commits the changes)."""
+    return "commit" if task["commit_changes"] else "edit" if task["edit"] else "read"
+
+
+def holder_of(task):
+    """Who holds the task, or who it is for: the claim holder, else the assignee, else anyone."""
+    return task["claimed_by"] or task["assignee"] or "anyone"
+
+
+def for_whom(task):
+    """Who a board row or list line names: the claim holder while running, else the assignee, else anyone."""
+    return task["claimed_by"] if task["status"] == "running" else (task["assignee"] or "anyone")
+
+
+def event_text(event):
+    """The event's text, blank for a done event: the result is shown on its own."""
+    return "" if event["kind"] == "done" else event["text"]
+
+
+def render_task(conn, task):
+    """One task with its events, as text. show and next print it."""
+    level = level_of(task)
+    may = "read only" if level == "read" else "edit files in its folder"
+    lines = [f"{task['id']}  {task['title']}",
+             f"  status:   {shown_status(task)}" + (f" (held by {task['claimed_by']})" if task["status"] == "running" else ""),
+             f"  for:      {task['assignee'] or 'anyone'}{' (strict)' if task['strict'] else ''}",
+             f"  may:      {may}{'; the dispatcher commits the changes' if level == 'commit' else ''}",
+             f"  folder:   {task['cwd'] or '-'}"]
     if task["follows"]:
-        print(f"  follows:  {task['follows']}")
+        lines.append(f"  follows:  {task['follows']}")
     if task["fanout"]:
-        print(f"  fan-out:  {task['fanout']}; `nextrunner compare {task['id']}` shows every answer")
-    print(f"  attempts: {task['attempts']}")
+        lines.append(f"  fan-out:  {task['fanout']}; `nextrunner compare {task['id']}` shows every answer")
+    lines.append(f"  attempts: {task['attempts']}")
     if task["status"] == "ready" and task["held"]:
-        print(f"  held:     waiting for approval; `nextrunner ok {task['id']}` lets it run")
+        lines.append(f"  held:     waiting for approval; `nextrunner ok {task['id']}` lets it run")
     if task["body"]:
-        print(f"\n{task['body']}")
+        lines += ["", task["body"]]
     if task["result"] is not None:
-        print(f"\nResult:\n{task['result']}")
-    print("\nEvents:")
+        lines += ["", "Result:", task["result"]]
+    lines += ["", "Events:"]
     for e in task_events(conn, task["id"]):
-        text = "" if e["kind"] == "done" else e["text"]  # the result is printed above
-        print(f"  {stamp(e['at'])}  {e['agent']:<14} {e['kind']:<9} {text}")
+        lines.append(f"  {stamp(e['at'])}  {e['agent']:<14} {e['kind']:<9} {event_text(e)}")
+    return "\n".join(lines)
 
 
 def render_compare(tasks, width=100):
     """The tasks of one fan-out group, one under another: who answered, how far it got, and the answer."""
     lines = [f"{tasks[0]['title']}  ({len(tasks)} task{'s' * (len(tasks) != 1)})"]
     for task in tasks:
-        who = task["claimed_by"] or task["assignee"] or "anyone"
+        who = holder_of(task)
         lines += ["", "=" * width, f"{task['id']}  {who}  {shown_status(task)}"
                   + (f"  {task['attempts']} failed attempt{'s' * (task['attempts'] != 1)}" if task["attempts"] else ""),
                   "=" * width, task["result"] if task["result"] is not None else "(no result yet)"]
@@ -80,13 +101,14 @@ def ago(seconds):
 
 def row_cells(task, state, t):
     """(who, level, time since the last event, claim time left) for one row of the board."""
-    who = task["claimed_by"] if task["status"] == "running" else (task["assignee"] or "anyone")
-    level = "commit" if task["commit_changes"] else "edit" if task["edit"] else "read"
+    who = for_whom(task)
+    level = level_of(task)
     left = f"{ago(task['claim_expires'] - t)} left" if task["status"] == "running" and state != "expired" else ""
     return who, level, f"{ago(t - task['last_at'])} ago", left
 
 
 STATE_ORDER = ["STALE", "running", "expired", "ready", "held", "blocked", "done", "cancelled"]
+CHIP_ORDER = ["running", "STALE"] + STATE_ORDER[2:]  # UI chips put running first; the status summary keeps STATE_ORDER
 FINISHED = "('done', 'cancelled')"  # statuses that leave the open list
 
 
@@ -132,7 +154,7 @@ def board_view(conn, stale_min=15, show_all=False):
 def recent_events(conn, limit=5, width=100):
     lines = []
     for e in reversed(conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()):
-        text = "" if e["kind"] == "done" else " ".join(e["text"].split())
+        text = " ".join(event_text(e).split())
         lines.append(f"  {time.strftime('%H:%M', time.localtime(e['at']))} {e['task_id']} {e['agent']} {e['kind']} {text}"[:width])
     return lines
 
@@ -172,12 +194,3 @@ def agent_status(conn, agents, rows):
              "left": ago(resting[name]["down_until"] - t) if name in resting else "",
              "reason": resting[name]["reason"] if name in resting else ""}
             for name, spec in agents.items()]
-
-
-def agent_states(conn, agents, rows):
-    running = Counter(task["claimed_by"] for task, state, _ in rows if state in ("running", "STALE"))
-    parts = []
-    for name, spec in agents.items():
-        state = "up" if is_up(conn, name) else "resting"
-        parts.append(f"{name} {state} {running[name]}/{spec.get('parallel', 1)}")
-    return "agents: " + "   ".join(parts)

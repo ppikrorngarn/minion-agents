@@ -19,7 +19,8 @@ from .db import connect, get
 from .dispatcher import RUN_VAR, dispatch
 from .setup import doctor, init
 from . import paths
-from .view import list_tasks, parse_when, print_task, render_compare, render_status, shown_status, stamp, task_events
+from .view import for_whom, level_of, list_tasks, parse_when, render_compare, render_status, render_task, shown_status, \
+    stamp, task_events
 
 PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")  # {LIKE_THIS} in a brief file, filled with --fill
 PERSONS_CALL = ("ok", "reopen", "cancel", "down", "up", "init")  # refused inside a dispatched run
@@ -266,8 +267,8 @@ def cmd_list(a, conn):
         print(json.dumps([dict(t) | {"status": shown_status(t)} for t in tasks], indent=2))
     id_width = max((len(t["id"]) for t in tasks), default=0)
     for t in [] if a.json else tasks:
-        who = t["claimed_by"] if t["status"] == "running" else (t["assignee"] or "anyone")
-        level = "commit" if t["commit_changes"] else "edit" if t["edit"] else "read"
+        who = for_whom(t)
+        level = level_of(t)
         print(f"{t['id']:<{id_width}}  {shown_status(t):<8} {who:<14} {level:<6} {t['title']}")
 
 
@@ -278,7 +279,7 @@ def cmd_show(a, conn):
         events = [dict(e) for e in task_events(conn, a.id)]
         print(json.dumps(dict(task) | {"status": shown_status(task), "events": events}, indent=2))
     else:
-        print_task(conn, task)
+        print(render_task(conn, task))
 
 
 def cmd_compare(a, conn):
@@ -299,7 +300,7 @@ def cmd_claim(a, conn):
 def cmd_next(a, conn):
     got = claim_next(conn, a.agent, a.ttl)
     need(got, f"no free task for {a.agent}")
-    print_task(conn, get(conn, got[0]))
+    print(render_task(conn, get(conn, got[0])))
     print(f"\ntoken: {got[1]}")
 
 
