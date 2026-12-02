@@ -1732,7 +1732,7 @@ class NewTaskRulesTest(Base):
         with self.assertRaises(ValueError):
             board.check_new_task(self.conn, strict=True)
         self.assertIn("strict needs an agent", self.refused("add", "x", "--strict"))
-        self.assertIn("strict needs an agent", forms.add_from_answers(self.conn, {"title": "x", "strict": "y"})[1])
+        self.assertIn("strict needs an agent", forms.add_from_answers(self.conn, {"title": "x", "strict": True})[1])
         first = board.add(self.conn, "first", to="alpha")
         self.assertIsNone(board.check_new_task(self.conn, strict=True, follows=first))
         self.assertTrue(self.cli("add", "x", "--strict", "--follow", first))
