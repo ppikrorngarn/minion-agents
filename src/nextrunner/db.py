@@ -71,14 +71,18 @@ def connect(path=None):
     paths.private_file(path)  # SQLite gives the WAL and lock files the same mode as the board
     conn = sqlite3.connect(path, timeout=5, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tasks'").fetchone():
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.executescript(SCHEMA)
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-    else:
-        migrate(conn, path)
-    conn.execute(EVENTS_INDEX)  # also on boards made before the index; IF NOT EXISTS makes it a no-op once built
-    conn.execute("PRAGMA synchronous = NORMAL")
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tasks'").fetchone():
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(SCHEMA)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        else:
+            migrate(conn, path)
+        conn.execute(EVENTS_INDEX)  # also on boards made before the index; IF NOT EXISTS makes it a no-op once built
+        conn.execute("PRAGMA synchronous = NORMAL")
+    except BaseException:
+        conn.close()  # a failed open must not keep the file: Windows cannot move or delete an open board
+        raise
     return conn
 
 
