@@ -4,6 +4,7 @@ import os
 import secrets
 import sqlite3
 
+from .agents import outside_roots
 from .db import CLAIMABLE, get, log, now, tx
 
 ME = os.environ.get("NEXTRUNNER_AGENT", "human")
@@ -23,6 +24,32 @@ def new_task_id(t=None):
         n, r = divmod(n, 36)
         stamp = ID_ALPHABET[r] + stamp
     return "t_" + stamp + "".join(secrets.choice(ID_ALPHABET) for _ in range(4))
+
+
+def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=False, follows=None, roots=()):
+    """The rules for a new task, checked here so the CLI and the UI form cannot drift apart. Raises ValueError.
+
+    Returns the folder to store: ~ expanded and absolute, so a relative folder
+    means where the task was added, not where the dispatcher happens to run.
+    A follow-up with no folder of its own inherits the earlier task's.
+    """
+    if strict and not (to or follows):
+        raise ValueError("strict needs an agent")
+    edit = edit or commit
+    if edit and not (cwd or follows):
+        raise ValueError("an edit task needs a folder")
+    if follows:
+        earlier = get(conn, follows)
+        if earlier is None:
+            raise ValueError(f"no task {follows}")
+        cwd = cwd or earlier["cwd"]
+    if cwd:
+        cwd = os.path.abspath(os.path.expanduser(cwd))
+        if edit:
+            why = outside_roots(cwd, roots)
+            if why:
+                raise ValueError(why)
+    return cwd
 
 
 def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,

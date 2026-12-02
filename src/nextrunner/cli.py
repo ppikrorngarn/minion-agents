@@ -9,11 +9,12 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .agents import COOLDOWN_MIN, is_up, outside_roots, set_down, set_up
+from .agents import COOLDOWN_MIN, is_up, set_down, set_up
 from .config import ConfigError, load_config
 import re
 
-from .board import ME, add, approve, beat, cancel, claim, claim_next, done, fan_out, note, release, reopen, siblings
+from .board import ME, add, approve, beat, cancel, check_new_task, claim, claim_next, done, fan_out, note, release, \
+    reopen, siblings
 from .db import connect, get
 from .dispatcher import RUN_VAR, dispatch
 from .setup import doctor, init
@@ -145,12 +146,8 @@ def main(argv=None):
         p.error("--jobs must be 1 or more")
     if a.cmd == "add":
         a.to = list(dict.fromkeys(a.to or []))
-        if a.strict and not (a.to or a.follow):
-            p.error("--strict needs --to or --follow")
         if len(a.to) > 1 and a.follow:
             p.error("--follow continues one agent's session, so it takes one --to")
-        if (a.edit or a.commit) and not (a.cwd or a.follow):
-            p.error("--edit and --commit need --cwd, the folder the agent may change")
     if a.cmd == "add" and a.body_file:
         try:
             a.body = sys.stdin.read() if a.body_file == "-" else Path(a.body_file).read_text(encoding="utf-8")
@@ -217,12 +214,11 @@ def run(a, conn):
             sys.exit(f"refused: {message}")
 
     if a.cmd == "add":
-        need(a.follow is None or get(conn, a.follow), f"no task {a.follow}")
-        folder = a.cwd or (get(conn, a.follow)["cwd"] if a.follow else None)
-        if a.edit or a.commit:
-            roots = load_config().roots if paths.agents_file().exists() else []  # no file yet: any folder goes
-            why = outside_roots(folder, roots)
-            need(not why, why)
+        roots = load_config().roots if paths.agents_file().exists() else []  # no file yet: any folder goes
+        try:
+            folder = check_new_task(conn, a.to[0] if a.to else None, a.strict, a.cwd, a.edit, a.commit, a.follow, roots)
+        except ValueError as err:
+            sys.exit(f"refused: {err}")
         if a.run and (a.edit or a.commit):
             # An agent asked for an edit task: hold it for a person, and keep it to the folder the agent was given.
             own = get(conn, a.run)
@@ -234,10 +230,10 @@ def run(a, conn):
                 a.hold = True
                 print(f"held: an edit task added from inside task {a.run} waits for `nextrunner ok`", file=sys.stderr)
         if len(a.to) > 1:
-            ids = fan_out(conn, a.title, a.body, a.to, cwd=a.cwd, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold)
+            ids = fan_out(conn, a.title, a.body, a.to, cwd=folder, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold)
             print("\n".join(ids))
         else:
-            print(add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, a.cwd, a.by, a.edit, a.commit,
+            print(add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, folder, a.by, a.edit, a.commit,
                       a.follow, a.hold))
     elif a.cmd == "list":
         clauses, params = [], {}
