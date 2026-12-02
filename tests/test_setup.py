@@ -50,7 +50,7 @@ class InitTest(unittest.TestCase):
 
     def test_never_overwrites_unless_forced(self):
         self.path.write_text("{}")
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(ValueError):
             setup.init()
         self.assertEqual(self.path.read_text(), "{}")
         setup.init(force=True)
@@ -58,8 +58,17 @@ class InitTest(unittest.TestCase):
 
     def test_bad_agent_text(self):
         for bad in ("nocommand", "=run", "name="):
-            with self.subTest(bad), self.assertRaises(SystemExit):
+            with self.subTest(bad), self.assertRaises(ValueError):
                 setup.parse_agent(bad)
+
+    def test_the_command_line_reports_a_bad_init(self):
+        self.path.write_text("{}")
+        with self.assertRaises(SystemExit) as raised:
+            cli.main(["init"])
+        self.assertIn("already exists", str(raised.exception.code))
+        with self.assertRaises(SystemExit) as raised:
+            cli.main(["init", "--force", "--agent", "nocommand"])
+        self.assertIn("--agent wants", str(raised.exception.code))
 
     def test_the_command_line(self):
         out = io.StringIO()

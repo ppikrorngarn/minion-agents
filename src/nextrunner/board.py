@@ -81,9 +81,9 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
             log(conn, task_id, by, "created", f"to={to or 'anyone'}{' (strict)' if strict else ''}, {level}"
                 f"{f', follows {follows}' if follows else ''}{', held for approval' if hold else ''}")
             return task_id
-        except sqlite3.IntegrityError:
-            if attempt == 4:
-                raise  # five clashes in a row means something else is wrong
+        except sqlite3.IntegrityError as err:
+            if "tasks.id" not in str(err) or attempt == 4:
+                raise  # draw again only for an ID clash; five in a row means something else is wrong
 
 
 def add(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,

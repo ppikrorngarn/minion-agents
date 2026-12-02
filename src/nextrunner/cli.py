@@ -151,6 +151,8 @@ def check_args(a, p):
     """Per-command argument checks, before anything touches the board."""
     if a.cmd == "dispatch" and a.jobs < 1:
         p.error("--jobs must be 1 or more")
+    if a.cmd == "dispatch" and a.loop is not None and not 0 < a.loop < float("inf"):
+        p.error("--loop must be a number of seconds above 0")
     if a.cmd == "add":
         a.to = list(dict.fromkeys(a.to or []))
         if len(a.to) > 1 and a.follow:
@@ -228,7 +230,11 @@ def cmd_where(a):
 
 
 def cmd_init(a):
-    print("\n".join(init(a.agent, a.force)))
+    try:
+        lines = init(a.agent, a.force)
+    except ValueError as err:
+        sys.exit(str(err))
+    print("\n".join(lines))
 
 
 def cmd_doctor(a):
@@ -349,10 +355,14 @@ def cmd_agents(a, conn):
 
 
 def cmd_down(a, conn):
+    need(a.name in load_config().agents, f"{a.name} is not an agent in agents.json; nextrunner agents lists the names")
     set_down(conn, a.name, a.minutes, a.reason)
 
 
 def cmd_up(a, conn):
+    # A rest row may outlive its agent in agents.json (removed, or an old typo): up clears it too.
+    need(agent_row(conn, a.name) or a.name in load_config().agents,
+         f"{a.name} is not an agent in agents.json and has no rest row; nextrunner agents lists the names")
     set_up(conn, a.name)
 
 
