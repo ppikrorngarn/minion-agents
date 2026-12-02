@@ -1,5 +1,6 @@
 """The dispatcher: one pass over the board, starting an agent for every free task."""
 import os
+import sqlite3
 import sys
 import time
 from collections import Counter
@@ -32,6 +33,134 @@ def clock(t):
     return time.strftime("%H:%M", time.localtime(t))
 
 
+class Pass:
+    """One pass over the board: the state it carries and the three moves it makes.
+
+    `pending` are the task IDs still to schedule (oldest first; a failed task
+    goes back to the front), `running` maps each submitted future to its
+    (task ID, agent, token, git snapshot), and `flaky` counts passing errors
+    per agent. start(task, agent) claims a task and submits its run,
+    finish(future) records a finished run, and block(task, why) marks a task
+    nobody may take blocked. Every board read and write stays on the
+    dispatcher's thread and connection.
+    """
+
+    def __init__(self, conn, agents, timeout, say, hooks, pool):
+        self.conn = conn
+        self.agents = agents
+        self.timeout = timeout
+        self.say = say
+        self.hooks = hooks
+        self.pool = pool
+        self.board = board_dir(conn)
+        self.pending = []
+        self.running = {}
+        self.flaky = Counter()
+
+    def fire(self, kind, task_id, agent, text):
+        if kind not in self.hooks:
+            return
+        problem = run_hook(self.hooks[kind], get(self.conn, task_id), agent, kind, text)
+        if problem:
+            with tx(self.conn):
+                log(self.conn, task_id, "dispatcher", "hook", problem)
+            self.say(f"{task_id} {problem}")
+
+    def block(self, task, why):
+        """Mark a task blocked, but only while it is still free.
+
+        The UPDATE is guarded by CLAIMABLE. If someone claimed the task by
+        hand since the pass looked at it, no row changes, and no blocked
+        event, line or hook is written: the task belongs to its new holder.
+        """
+        text = why.partition(": ")[2]
+        with tx(self.conn):
+            changed = self.conn.execute(
+                f"UPDATE tasks SET status = 'blocked', claimed_by = NULL, updated_at = :now "
+                f"WHERE id = :id AND {CLAIMABLE}", {"now": now(), "id": task["id"]}).rowcount == 1
+            if not changed:
+                return
+            log(self.conn, task["id"], "dispatcher", "blocked", text)
+        self.say(f"{task['id']} {why}")
+        self.fire("blocked", task["id"], task["assignee"] or "", text)
+
+    def start(self, task, agent):
+        """Claim a task for `agent` and submit its run. True when a run started, False when the claim was lost."""
+        conn, task_id = self.conn, task["id"]
+        spec, cwd = self.agents[agent], task["cwd"] or str(self.board)
+        limit = spec.get("timeout", self.timeout)
+        token = claim(conn, task_id, agent, ttl=limit + 60, steal=True)
+        if not token:
+            return False  # someone else took it first
+        self.say(f"{task_id} -> {agent}")
+        before = git_snapshot(cwd) if task["commit_changes"] else None
+        cmd, session = command_and_session(conn, task, agent, spec)
+        if session:
+            self.say(f"{task_id} resumes {agent} session {session}")
+        attempt = conn.execute("SELECT count(*) FROM events WHERE task_id = ? AND kind = 'claimed'",
+                               (task_id,)).fetchone()[0]
+        trace = self.board / "runs" / task_id / f"{attempt}-{agent}.log"
+        future = self.pool.submit(run_agent, cmd, spec.get("reply", "stdout"),
+                                  build_prompt(conn, task, agent, cwd, resuming=bool(session)), cwd, self.board,
+                                  limit, session, spec.get("session"), trace, spec.get("usage"),
+                                  {**os.environ, RUN_VAR: task_id})
+        self.running[future] = (task_id, agent, token, before)
+        return True
+
+    def finish(self, future):
+        """Record one finished run; return its task ID to try again, or None.
+
+        A board write that fails (the file was locked for over 5 s) is said
+        and left: that task keeps its claim until it expires and a later pass
+        retries it, while the other finished runs are still recorded instead
+        of being dropped along with it.
+        """
+        task_id, agent, token, before = self.running.pop(future)
+        try:
+            ok, text, session, line = future.result()
+        except Exception as err:  # a bug in the run itself counts as a failed run
+            ok, text, session, line = False, f"dispatcher error: {err}", None, ""
+        try:
+            with tx(self.conn):
+                if line:
+                    log(self.conn, task_id, agent, "run", line)
+                if session and session != last_session(self.conn, task_id, agent)[1]:
+                    log(self.conn, task_id, agent, "session", session)
+            if ok:
+                if done(self.conn, task_id, agent, text, token):
+                    self.say(f"{task_id} done by {agent}")
+                    task = get(self.conn, task_id)
+                    if task["commit_changes"]:
+                        outcome = commit_changes(task, agent, before, text)
+                        with tx(self.conn):
+                            log(self.conn, task_id, "dispatcher", "commit", outcome)
+                        self.say(f"{task_id} commit: {outcome}")
+                    self.fire("done", task_id, agent, text)
+                else:
+                    self.say(f"{task_id} result from {agent} was dropped: the claim was lost")
+                return None
+            kind = classify(text)
+            if kind == "transient":
+                self.flaky[agent] += 1
+                if self.flaky[agent] >= TRANSIENT_HITS:
+                    kind = "limited"  # busy this often is as good as out of quota: rest it properly
+            if kind:
+                minutes = TRANSIENT_MIN if kind == "transient" else COOLDOWN_MIN
+                reason = limit_reason(text)
+                set_down(self.conn, agent, minutes, reason)
+                release(self.conn, task_id, agent, text, kind="limited", token=token)
+                self.say(f"{task_id} {agent} resting until {clock(now() + minutes * 60)} ({minutes} min): {reason}")
+                self.fire("limited", task_id, agent, reason)
+            else:
+                release(self.conn, task_id, agent, text, kind="failed", token=token)
+                self.say(f"{task_id} {agent} failed, rerouting")
+                self.fire("failed", task_id, agent, text)
+            return task_id
+        except sqlite3.OperationalError as err:
+            self.say(f"{task_id} board write failed ({err}); the task keeps its claim until it expires")
+            return None
+
+
 def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1, sleep=time.sleep, hooks=None,
              roots=None):
     """One pass over the board: run every free task, rerouting when an agent fails.
@@ -58,34 +187,23 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
     if roots is None:
         roots = load_roots() if agents is None else []
     agents = agents or load_agents()
-    board = board_dir(conn)
-
-    def fire(kind, task_id, agent, text):
-        if kind not in hooks:
-            return
-        problem = run_hook(hooks[kind], get(conn, task_id), agent, kind, text)
-        if problem:
-            with tx(conn):
-                log(conn, task_id, "dispatcher", "hook", problem)
-            say(f"{task_id} {problem}")
     free = conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} ORDER BY created_at, rowid", {"now": now()}).fetchall()
-    pending = [row["id"] for row in free]  # oldest first; a failed task goes back to the front
-    running = {}                           # future -> (task_id, agent, token, git snapshot)
-    flaky = Counter()                      # passing errors per agent in this pass
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        while pending or running:
-            busy = Counter(agent for _, agent, *_ in running.values())
+        p = Pass(conn, agents, timeout, say, hooks, pool)
+        p.pending = [row["id"] for row in free]  # oldest first; a failed task goes back to the front
+        while p.pending or p.running:
+            busy = Counter(agent for _, agent, *_ in p.running.values())
             wake = None                    # when the earliest short rest a pending task waits on ends
-            for task_id in list(pending):
-                if len(running) >= max(1, jobs):
+            for task_id in list(p.pending):
+                if len(p.running) >= max(1, jobs):
                     break
                 task = get(conn, task_id)
                 if task["assignee"] and task["assignee"] not in agents:
-                    pending.remove(task_id)  # no starter for this name: someone pulls the task by hand
+                    p.pending.remove(task_id)  # no starter for this name: someone pulls the task by hand
                     continue
                 agent, why = pick_agent(conn, task, agents, busy)
-                if agent and task["edit"] and outside_roots(task["cwd"] or str(board), roots):
-                    agent, why = None, "blocked: " + outside_roots(task["cwd"] or str(board), roots)
+                if agent and task["edit"] and outside_roots(task["cwd"] or str(p.board), roots):
+                    agent, why = None, "blocked: " + outside_roots(task["cwd"] or str(p.board), roots)
                 if why == "busy":
                     continue  # its agent is running another task; look again when a run ends
                 if why == "waiting":
@@ -93,86 +211,27 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
                     if back and back - now() <= TRANSIENT_MIN * 60:
                         wake = min(wake or back, back)  # a short rest: keep the task and come back to it
                         continue
-                    pending.remove(task_id)
+                    p.pending.remove(task_id)
                     until = f" until {clock(back)}" if back else ""
                     say(f"{task_id} waiting: every agent that could take it is resting{until}; "
                         f"run dispatch again later, or use --loop")
                     continue
-                pending.remove(task_id)
+                p.pending.remove(task_id)
                 if not agent:
-                    with tx(conn):
-                        conn.execute(f"UPDATE tasks SET status = 'blocked', claimed_by = NULL, updated_at = :now "
-                                     f"WHERE id = :id AND {CLAIMABLE}", {"now": now(), "id": task_id})
-                        log(conn, task_id, "dispatcher", "blocked", why.partition(": ")[2])
-                    say(f"{task_id} {why}")
-                    fire("blocked", task_id, task["assignee"] or "", why.partition(": ")[2])
+                    p.block(task, why)
                     continue
                 if dry_run:
                     say(f"{task_id} would go to {agent}")
                     continue
-                spec, cwd = agents[agent], task["cwd"] or str(board)
-                limit = spec.get("timeout", timeout)
-                token = claim(conn, task_id, agent, ttl=limit + 60, steal=True)
-                if not token:
-                    continue  # someone else took it first
-                say(f"{task_id} -> {agent}")
-                before = git_snapshot(cwd) if task["commit_changes"] else None
-                cmd, session = command_and_session(conn, task, agent, spec)
-                if session:
-                    say(f"{task_id} resumes {agent} session {session}")
-                attempt = conn.execute("SELECT count(*) FROM events WHERE task_id = ? AND kind = 'claimed'",
-                                       (task_id,)).fetchone()[0]
-                trace = board / "runs" / task_id / f"{attempt}-{agent}.log"
-                future = pool.submit(run_agent, cmd, spec.get("reply", "stdout"),
-                                     build_prompt(conn, task, agent, cwd, resuming=bool(session)), cwd, board,
-                                     limit, session, spec.get("session"), trace, spec.get("usage"),
-                                     {**os.environ, RUN_VAR: task_id})
-                running[future] = (task_id, agent, token, before)
-                busy[agent] += 1
-            if not running:
+                if p.start(task, agent):
+                    busy[agent] += 1
+            if not p.running:
                 if wake is None:
                     break  # nothing started and nothing left to wait for
                 sleep(max(0.0, wake - now()) + 0.5)  # the only pending tasks wait on a short rest
                 continue
-            finished, _ = wait(running, return_when=FIRST_COMPLETED)
+            finished, _ = wait(p.running, return_when=FIRST_COMPLETED)
             for future in finished:
-                task_id, agent, token, before = running.pop(future)
-                try:
-                    ok, text, session, line = future.result()
-                except Exception as err:  # a bug in the run itself counts as a failed run
-                    ok, text, session, line = False, f"dispatcher error: {err}", None, ""
-                with tx(conn):
-                    if line:
-                        log(conn, task_id, agent, "run", line)
-                    if session and session != last_session(conn, task_id, agent)[1]:
-                        log(conn, task_id, agent, "session", session)
-                if ok:
-                    if done(conn, task_id, agent, text, token):
-                        say(f"{task_id} done by {agent}")
-                        task = get(conn, task_id)
-                        if task["commit_changes"]:
-                            outcome = commit_changes(task, agent, before, text)
-                            with tx(conn):
-                                log(conn, task_id, "dispatcher", "commit", outcome)
-                            say(f"{task_id} commit: {outcome}")
-                        fire("done", task_id, agent, text)
-                    else:
-                        say(f"{task_id} result from {agent} was dropped: the claim was lost")
-                    continue
-                kind = classify(text)
-                if kind == "transient":
-                    flaky[agent] += 1
-                    if flaky[agent] >= TRANSIENT_HITS:
-                        kind = "limited"  # busy this often is as good as out of quota: rest it properly
-                if kind:
-                    minutes = TRANSIENT_MIN if kind == "transient" else COOLDOWN_MIN
-                    reason = limit_reason(text)
-                    set_down(conn, agent, minutes, reason)
-                    release(conn, task_id, agent, text, kind="limited", token=token)
-                    say(f"{task_id} {agent} resting until {clock(now() + minutes * 60)} ({minutes} min): {reason}")
-                    fire("limited", task_id, agent, reason)
-                else:
-                    release(conn, task_id, agent, text, kind="failed", token=token)
-                    say(f"{task_id} {agent} failed, rerouting")
-                    fire("failed", task_id, agent, text)
-                pending.insert(0, task_id)
+                again = p.finish(future)
+                if again:
+                    p.pending.insert(0, again)

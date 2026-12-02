@@ -319,6 +319,28 @@ class DispatchTest(Base):
         failure = [e["text"] for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'failed'", (t,))][0]
         self.assertEqual(failure, "noise\nsegfault in tool")
 
+    def test_blocked_event_and_hook_skip_a_task_claimed_by_hand(self):
+        # The block UPDATE is guarded by CLAIMABLE. A person takes the task between the pass looking
+        # at it and the write, so no row changes: it stays running, with no blocked event, line or hook.
+        t = board.add(self.conn, "claimed in between", to="alpha", strict=True)
+        hook_path = Path(self.tmp.name) / "blocked.log"
+        hook = [PY, "-c", "import sys; open(sys.argv[1], 'a').write('fired')", str(hook_path)]
+        real, said = dispatcher.pick_agent, []
+
+        def pick(conn, task, agents, busy=()):
+            agent, why = real(conn, task, agents, busy)
+            if agent is None and why and why.startswith("blocked"):
+                board.claim(conn, task["id"], "human", steal=True)  # taken by hand just before the block
+            return agent, why
+
+        with mock.patch("nextrunner.dispatcher.pick_agent", pick):
+            dispatcher.dispatch(self.conn, agents={"alpha": BROKEN}, timeout=30, say=said.append,
+                                hooks={"blocked": hook})
+        self.assertEqual((self.status(t), db.get(self.conn, t)["claimed_by"]), ("running", "human"))
+        self.assertNotIn(("dispatcher", "blocked"), self.kinds(t))
+        self.assertFalse(hook_path.exists())
+        self.assertFalse(any("blocked" in line for line in said), said)
+
 
 class LimitTextTest(unittest.TestCase):
     """LIMIT_RE against text real agent CLIs print. Product names and URLs are replaced."""
@@ -553,6 +575,24 @@ class JobsTest(Base):
         said = self.run_jobs({"alpha": retaken, "beta": OK}, jobs=2)
         self.assertIn(f"{t} result from alpha was dropped: the claim was lost", said)
         self.assertIsNone(db.get(self.conn, t)["result"])
+
+    def test_a_locked_board_does_not_drop_the_other_runs_results(self):
+        # One run's board write hits a locked file (sqlite3.OperationalError). The pass says so and
+        # carries on: the other run's result is still recorded, and the locked task keeps its claim.
+        a = board.add(self.conn, "write fails", to="alpha")
+        b = board.add(self.conn, "write succeeds", to="beta")
+        real_done = dispatcher.done
+
+        def done(conn, task_id, agent, result, token=None):
+            if task_id == a:
+                raise sqlite3.OperationalError("database is locked")
+            return real_done(conn, task_id, agent, result, token)
+
+        with mock.patch("nextrunner.dispatcher.done", done):
+            said = self.run_jobs({"alpha": OK, "beta": OK}, jobs=2)
+        self.assertEqual((self.status(b), db.get(self.conn, b)["result"]), ("done", "reply from a working agent"))
+        self.assertEqual(self.status(a), "running")
+        self.assertTrue(any("board write failed" in line for line in said), said)
 
     def test_jobs_below_one_is_refused(self):
         with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), self.assertRaises(SystemExit), \
