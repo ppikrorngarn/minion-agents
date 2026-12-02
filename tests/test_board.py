@@ -1594,12 +1594,15 @@ class NewTaskRulesTest(Base):
             self.assertEqual(stored(t), want)
             t, _ = forms.add_from_answers(self.conn, {"title": "form", "level": "e", "cwd": "~/proj"})
             self.assertEqual(stored(t), want)
-        with mock.patch("os.getcwd", return_value=self.tmp.name):
-            t = self.cli("add", "relative", "--cwd", "proj")
-            self.assertEqual(stored(t), want)
-            first = board.add(self.conn, "first", to="alpha", cwd="proj")
-            t = self.cli("add", "follow", "--follow", first)  # the inherited folder is made absolute too
-            self.assertEqual(stored(t), want)
+        here = os.getcwd()
+        os.chdir(self.tmp.name)  # a real change of folder: on Windows abspath does not go through os.getcwd
+        self.addCleanup(os.chdir, here)
+        t = self.cli("add", "relative", "--cwd", "proj")
+        self.assertEqual(stored(t), want)
+        first = board.add(self.conn, "first", to="alpha", cwd="proj")
+        t = self.cli("add", "follow", "--follow", first)  # the inherited folder is made absolute too
+        self.assertEqual(stored(t), want)
+        os.chdir(here)
         self.assertIsNone(board.check_new_task(self.conn))
 
 
