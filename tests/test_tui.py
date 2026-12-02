@@ -203,6 +203,19 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(added[0]["cwd"], os.getcwd())
             self.assertEqual(app.query_one(DataTable).row_count, 3)
 
+    async def test_add_form_checkboxes_pass_booleans(self):
+        app = self.app()
+        async with app.run_test(size=(120, 50)) as pilot:
+            await pilot.pause()
+            await pilot.press("a")
+            await pilot.pause()
+            await pilot.press(*"held draft")
+            await pilot.click("#hold")  # tick the checkbox; the form hands forms.py a real boolean
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            added = [t for t in self.conn.execute("SELECT * FROM tasks") if t["title"] == "held draft"][0]
+            self.assertEqual(added["held"], 1)
+
     async def test_an_empty_title_adds_nothing(self):
         app = self.app()
         async with app.run_test(size=(120, 50)) as pilot:
@@ -288,6 +301,26 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             await pilot.click("#resume-btn")
             await pilot.pause()
             self.assertTrue(agents.is_up(self.conn, "alpha"))
+
+    async def test_pause_refuses_a_bad_minutes_value_with_a_toast(self):
+        app = self.app()
+        toasts = []
+        app.notify = lambda message, **kw: toasts.append(message)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            for bad in ("abc", "0", "-5", "nan", "inf", "1e308"):
+                toasts.clear()
+                await pilot.press("p")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, tui.PauseScreen)
+                app.screen.query_one("#minutes").value = bad
+                await pilot.click("#pause-btn")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, tui.PauseScreen)  # stays on the form to fix the value
+                self.assertTrue(agents.is_up(self.conn, "alpha"))  # nothing was paused
+                self.assertTrue(any("minutes" in m for m in toasts), bad)
+                await pilot.press("escape")  # close the form so the next value gets a fresh button
+                await pilot.pause()
 
     async def test_dispatch_starts_a_separate_process(self):
         app = self.app()
@@ -411,6 +444,26 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 await pilot.pause()
                 self.assertEqual(app.query_one(DataTable).max_scroll_x, 0, width)
+
+    async def test_refresh_updates_rows_by_key_and_rebuilds_columns_only_on_resize(self):
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            table = app.query_one(DataTable)
+            keys = [row.key for row in table.ordered_rows]
+            with mock.patch.object(app, "set_columns", wraps=app.set_columns) as columns:
+                self.conn.execute("UPDATE tasks SET title = 'renamed' WHERE id = ?", (self.first,))
+                self.conn.commit()
+                app.refresh_board()
+                await pilot.pause()
+                columns.assert_not_called()  # a plain refresh leaves the columns alone
+                self.assertEqual([row.key for row in table.ordered_rows], keys)  # same rows, updated in place
+                self.assertIn("renamed", str(table.get_row(self.first)[-1]))
+                await pilot.resize_terminal(90, 40)
+                await until(pilot, lambda: table.size.width != app._columns_width)  # the layout settles at a new width
+                app.refresh_board()
+                await pilot.pause()
+            self.assertGreaterEqual(columns.call_count, 1)  # a resize rebuilds the columns
 
     async def test_theme_and_view_are_remembered(self):
         app = self.app()
