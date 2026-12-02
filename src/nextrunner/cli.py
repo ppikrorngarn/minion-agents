@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -10,20 +11,19 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .agents import COOLDOWN_MIN, is_up, set_down, set_up
-from .config import ConfigError, load_config
-import re
-
+from .agents import COOLDOWN_MIN, agent_row, is_up, set_down, set_up
 from .board import ME, add, approve, beat, cancel, check_new_task, claim, claim_next, done, fan_out, note, release, \
     reopen, siblings
+from .config import ConfigError, load_config
 from .db import connect, get
 from .dispatcher import RUN_VAR, dispatch
 from .setup import doctor, init
 from . import paths
-from .view import FINISHED, parse_when, print_task, render_compare, render_status, shown_status, stamp
+from .view import list_tasks, parse_when, print_task, render_compare, render_status, shown_status, stamp, task_events
 
 PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")  # {LIKE_THIS} in a brief file, filled with --fill
 PERSONS_CALL = ("ok", "reopen", "cancel", "down", "up", "init")  # refused inside a dispatched run
+PRE_BOARD = ("where", "init", "doctor")  # commands that work without opening the board
 
 DOC = """\
 nextrunner: a shared task board for a team of AI agents.
@@ -47,21 +47,23 @@ edit tasks.
 """
 
 
-def main(argv=None):
+def build_parser():
+    """Every command, its flags, and the function that runs it (set_defaults(func=...))."""
     p = argparse.ArgumentParser(prog="nextrunner", description=DOC, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"nextrunner {__version__}")
     p.add_argument("--home", metavar="DIR", help="keep the board, agents.json and log in DIR (same as $NEXTRUNNER_HOME)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    def cmd(name, help, task=False, who=False):
+    def cmd(name, help, func, task=False, who=False):
         sp = sub.add_parser(name, help=help)
+        sp.set_defaults(func=func)
         if task:
             sp.add_argument("id")
         if who:
             sp.add_argument("--as", dest="agent", default=ME, help=f"agent name (default: $NEXTRUNNER_AGENT or {ME})")
         return sp
 
-    sp = cmd("add", "create a task")
+    sp = cmd("add", "create a task", cmd_add)
     sp.add_argument("title")
     body = sp.add_mutually_exclusive_group()
     body.add_argument("--body", default="", help="the brief: goal, folder, what is known, what done looks like")
@@ -82,74 +84,89 @@ def main(argv=None):
     sp.add_argument("--hold", action="store_true",
                     help="nobody may take the task until a person runs `nextrunner ok <id>`; for work that acts outside the machine")
     sp.add_argument("--by", default=ME)
-    sp = cmd("list", "list tasks")
+    sp = cmd("list", "list tasks", cmd_list)
     sp.add_argument("--all", action="store_true", help="include done and cancelled tasks")
     sp.add_argument("--since", metavar="DATE", help="only tasks last changed on or after DATE (local; implies --all)")
     sp.add_argument("--until", metavar="DATE", help="only tasks last changed on or before DATE (a bare date means its whole day)")
     sp.add_argument("--json", action="store_true")
-    sp = cmd("show", "show one task with its events", task=True)
+    sp = cmd("show", "show one task with its events", cmd_show, task=True)
     sp.add_argument("--json", action="store_true")
     sp = cmd("compare", "show every answer of a fan-out group (a task added with --to twice or more), one under another",
-             task=True)
+             cmd_compare, task=True)
     sp.add_argument("--json", action="store_true")
-    sp = cmd("claim", "take a task", task=True, who=True)
+    sp = cmd("claim", "take a task", cmd_claim, task=True, who=True)
     sp.add_argument("--ttl", type=float, default=900, help="seconds before the claim expires (default 900)")
     sp.add_argument("--steal", action="store_true", help="take it even if it is for another agent")
-    sp = cmd("next", "take the oldest free task for you", who=True)
+    sp = cmd("next", "take the oldest free task for you", cmd_next, who=True)
     sp.add_argument("--ttl", type=float, default=900)
-    sp = cmd("note", "leave a checkpoint or comment", task=True, who=True)
+    sp = cmd("note", "leave a checkpoint or comment", cmd_note, task=True, who=True)
     sp.add_argument("text")
     token_help = "the token from claim or next: act only if that claim still holds"
-    sp = cmd("beat", "extend your claim", task=True, who=True)
+    sp = cmd("beat", "extend your claim", cmd_beat, task=True, who=True)
     sp.add_argument("--ttl", type=float, default=900)
     sp.add_argument("--token", help=token_help)
-    sp = cmd("done", "finish a task you hold", task=True, who=True)
+    sp = cmd("done", "finish a task you hold", cmd_done, task=True, who=True)
     sp.add_argument("--result", required=True)
     sp.add_argument("--token", help=token_help)
-    sp = cmd("release", "hand back a task you hold", task=True, who=True)
+    sp = cmd("release", "hand back a task you hold", cmd_release, task=True, who=True)
     sp.add_argument("--reason", default="")
     sp.add_argument("--token", help=token_help)
-    cmd("reopen", "put a blocked, done or cancelled task back to ready", task=True)
-    sp = cmd("cancel", "take a task off the board: one that is ready, held, blocked, or whose run died", task=True)
+    cmd("reopen", "put a blocked, done or cancelled task back to ready", cmd_reopen, task=True)
+    sp = cmd("cancel", "take a task off the board: one that is ready, held, blocked, or whose run died", cmd_cancel, task=True)
     sp.add_argument("--reason", default="")
     sp.add_argument("--by", default=ME)
-    sp = cmd("ok", "approve a task added with --hold, so an agent may take it", task=True)
+    sp = cmd("ok", "approve a task added with --hold, so an agent may take it", cmd_ok, task=True)
     sp.add_argument("--by", default=ME)
-    sp = cmd("agents", "show which agents the dispatcher can start")
+    sp = cmd("agents", "show which agents the dispatcher can start", cmd_agents)
     sp.add_argument("--expanded", action="store_true", help="also print every command, with $lists filled in")
-    sp = cmd("down", "mark an agent unavailable")
+    sp = cmd("down", "mark an agent unavailable", cmd_down)
     sp.add_argument("name")
     sp.add_argument("--minutes", type=float, default=COOLDOWN_MIN)
     sp.add_argument("--reason", default="")
-    sp = cmd("up", "mark an agent available again")
+    sp = cmd("up", "mark an agent available again", cmd_up)
     sp.add_argument("name")
-    sp = cmd("dispatch", "start agents for free tasks")
+    sp = cmd("dispatch", "start agents for free tasks", cmd_dispatch)
     sp.add_argument("--loop", type=float, metavar="SECONDS", help="keep running, one pass every SECONDS")
     sp.add_argument("--timeout", type=int, default=600,
                     help="seconds one agent run may take unless the agent sets its own \"timeout\" (default 600)")
     sp.add_argument("--jobs", type=int, default=1, metavar="N",
                     help="run up to N tasks at once; one agent runs one at a time unless it sets \"parallel\" (default 1)")
     sp.add_argument("--dry-run", action="store_true")
-    sp = cmd("status", "print the board as text: open tasks, resting agents, latest events (for agents and scripts)")
+    sp = cmd("status", "print the board as text: open tasks, resting agents, latest events (for agents and scripts)", cmd_status)
     sp.add_argument("--stale", type=float, default=15, metavar="MINUTES",
                     help="flag a running task with no event for this long (default 15)")
-    sp = cmd("init", "write a starter agents.json (a template, or your own agents with --agent)")
+    sp = cmd("init", "write a starter agents.json (a template, or your own agents with --agent)", cmd_init)
     sp.add_argument("--agent", action="append", default=[], metavar="NAME='COMMAND'",
                     help="describe one agent that answers on stdout, for example --agent mybot='mybot run'; repeatable")
     sp.add_argument("--force", action="store_true", help="replace an existing agents.json")
-    cmd("doctor", "check agents.json: programs exist, placeholders and reply modes are valid")
-    cmd("where", "show which files nextrunner is using, and why")
-    sp = cmd("ui", "full-screen board you can act on: add, follow up, approve, cancel, reopen, dispatch, pause")
+    cmd("doctor", "check agents.json: programs exist, placeholders and reply modes are valid", cmd_doctor)
+    cmd("where", "show which files nextrunner is using, and why", cmd_where)
+    sp = cmd("ui", "full-screen board you can act on: add, follow up, approve, cancel, reopen, dispatch, pause", cmd_ui)
     sp.add_argument("--stale", type=float, default=15, metavar="MINUTES")
+    return p
 
-    a = p.parse_args(argv)
+
+def check_args(a, p):
+    """Per-command argument checks, before anything touches the board."""
     if a.cmd == "dispatch" and a.jobs < 1:
         p.error("--jobs must be 1 or more")
     if a.cmd == "add":
         a.to = list(dict.fromkeys(a.to or []))
         if len(a.to) > 1 and a.follow:
             p.error("--follow continues one agent's session, so it takes one --to")
-    if a.cmd == "add" and a.body_file:
+    if a.cmd == "list":
+        try:
+            a.since = parse_when(a.since) if a.since else None
+            a.until = parse_when(a.until, end=True) if a.until else None
+        except ValueError as err:
+            p.error(str(err))
+        if a.since and a.until and a.since >= a.until:
+            p.error("--since must be before --until")
+
+
+def prepare_brief(a, p):
+    """The brief for `add`: read --body-file, then fill its {KEY}s with --fill."""
+    if a.body_file:
         try:
             a.body = sys.stdin.read() if a.body_file == "-" else Path(a.body_file).read_text(encoding="utf-8")
         except OSError as err:
@@ -157,7 +174,7 @@ def main(argv=None):
         a.body = a.body.strip()
         if not a.body:
             p.error("--body-file: the file is empty")
-    if a.cmd == "add" and (a.fill or a.body_file):
+    if a.fill or a.body_file:
         fills = {}
         for item in a.fill:
             key, sep, value = item.partition("=")
@@ -173,156 +190,189 @@ def main(argv=None):
         left = sorted({m.group(1) for m in PLACEHOLDER.finditer(a.body)})
         if left:
             p.error("the brief still has " + ", ".join("{" + k + "}" for k in left) + "; fill each with --fill KEY=VALUE")
-    if a.cmd == "list":
-        try:
-            a.since = parse_when(a.since) if a.since else None
-            a.until = parse_when(a.until, end=True) if a.until else None
-        except ValueError as err:
-            p.error(str(err))
-        if a.since and a.until and a.since >= a.until:
-            p.error("--since must be before --until")
+
+
+def main(argv=None):
+    p = build_parser()
+    a = p.parse_args(argv)
+    check_args(a, p)
+    if a.cmd == "add":
+        prepare_brief(a, p)
     if a.home:
         os.environ["NEXTRUNNER_HOME"] = a.home
     a.run = os.environ.get(RUN_VAR)  # the task this command runs inside, when the dispatcher started it
     if a.run and a.cmd in PERSONS_CALL:
         sys.exit(f"refused: `{a.cmd}` is a person's call, and this command runs inside task {a.run}, "
                  f"started by the dispatcher")
-    if a.cmd == "where":
-        for label, path, why in paths.describe():
-            print(f"{label:<7} {path}  ({why}){'' if path.exists() else '  [not created yet]'}")
+    if a.cmd in PRE_BOARD:
+        a.func(a)
         return
-    if a.cmd == "init":
-        print("\n".join(init(a.agent, a.force)))
-        return
-    if a.cmd == "doctor":
-        lines, errors = doctor()
-        print("\n".join(lines))
-        sys.exit(1 if errors else 0)
     conn = connect()
     try:
-        run(a, conn)
+        a.func(a, conn)
     except ConfigError as err:
         sys.exit(str(err))  # a bad agents.json is refused with its message, not a crash
     finally:
         conn.close()  # now, not whenever the garbage collector gets to it: Windows cannot delete an open board
 
 
-def run(a, conn):
-    """Run a command that works on the board."""
+def need(ok, message):
+    if not ok:
+        sys.exit(f"refused: {message}")
 
-    def need(ok, message):
-        if not ok:
-            sys.exit(f"refused: {message}")
 
-    if a.cmd == "add":
-        roots = load_config().roots if paths.agents_file().exists() else []  # no file yet: any folder goes
-        try:
-            folder = check_new_task(conn, a.to[0] if a.to else None, a.strict, a.cwd, a.edit, a.commit, a.follow, roots)
-        except ValueError as err:
-            sys.exit(f"refused: {err}")
-        if a.run and (a.edit or a.commit):
-            # An agent asked for an edit task: hold it for a person, and keep it to the folder the agent was given.
-            own = get(conn, a.run)
-            own_cwd = own["cwd"] if own else None
-            need(own_cwd and folder and paths.inside(folder, own_cwd),
-                 f"an edit task added from inside task {a.run} must stay in that task's folder"
-                 + (f" ({own_cwd})" if own_cwd else ""))
-            if not a.hold:
-                a.hold = True
-                print(f"held: an edit task added from inside task {a.run} waits for `nextrunner ok`", file=sys.stderr)
-        if len(a.to) > 1:
-            ids = fan_out(conn, a.title, a.body, a.to, cwd=folder, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold)
-            print("\n".join(ids))
-        else:
-            print(add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, folder, a.by, a.edit, a.commit,
-                      a.follow, a.hold))
-    elif a.cmd == "list":
-        clauses, params = [], {}
-        if not (a.all or a.since or a.until):
-            clauses.append(f"status NOT IN {FINISHED}")
-        if a.since:
-            clauses.append("updated_at >= :since"); params["since"] = a.since
-        if a.until:
-            clauses.append("updated_at < :until"); params["until"] = a.until
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        tasks = conn.execute(f"SELECT * FROM tasks {where} ORDER BY created_at, rowid", params).fetchall()
-        if a.json:
-            print(json.dumps([dict(t) | {"status": shown_status(t)} for t in tasks], indent=2))
-        id_width = max((len(t["id"]) for t in tasks), default=0)
-        for t in [] if a.json else tasks:
-            who = t["claimed_by"] if t["status"] == "running" else (t["assignee"] or "anyone")
-            level = "commit" if t["commit_changes"] else "edit" if t["edit"] else "read"
-            print(f"{t['id']:<{id_width}}  {shown_status(t):<8} {who:<14} {level:<6} {t['title']}")
-    elif a.cmd == "show":
-        task = get(conn, a.id)
-        need(task, f"no task {a.id}")
-        if a.json:
-            events = [dict(e) for e in conn.execute("SELECT * FROM events WHERE task_id = ? ORDER BY id", (a.id,))]
-            print(json.dumps(dict(task) | {"status": shown_status(task), "events": events}, indent=2))
-        else:
-            print_task(conn, task)
-    elif a.cmd == "compare":
-        tasks = siblings(conn, a.id)
-        need(tasks, f"no task {a.id}")
-        if a.json:
-            print(json.dumps([dict(t) | {"status": shown_status(t)} for t in tasks], indent=2))
-        else:
-            print(render_compare(tasks, shutil.get_terminal_size((100, 24)).columns))
-    elif a.cmd == "claim":
-        token = claim(conn, a.id, a.agent, a.ttl, a.steal)
-        need(token, f"{a.id} is not free for {a.agent}")
-        print(f"claimed {a.id} as {a.agent}, token {token}")
-    elif a.cmd == "next":
-        got = claim_next(conn, a.agent, a.ttl)
-        need(got, f"no free task for {a.agent}")
-        print_task(conn, get(conn, got[0]))
-        print(f"\ntoken: {got[1]}")
-    elif a.cmd == "note":
-        need(get(conn, a.id), f"no task {a.id}")
-        note(conn, a.id, a.agent, a.text)
-    elif a.cmd == "beat":
-        need(beat(conn, a.id, a.agent, a.ttl, a.token), f"{a.agent} does not hold {a.id}")
-    elif a.cmd == "done":
-        need(done(conn, a.id, a.agent, a.result, a.token), f"{a.agent} does not hold {a.id}")
-    elif a.cmd == "release":
-        need(release(conn, a.id, a.agent, a.reason, token=a.token), f"{a.agent} does not hold {a.id}")
-    elif a.cmd == "reopen":
-        need(reopen(conn, a.id), f"{a.id} is not blocked, done or cancelled")
-    elif a.cmd == "cancel":
-        need(get(conn, a.id), f"no task {a.id}")
-        need(cancel(conn, a.id, a.by, a.reason), f"{a.id} is running, done or already cancelled")
-    elif a.cmd == "ok":
-        need(get(conn, a.id), f"no task {a.id}")
-        need(approve(conn, a.id, a.by), f"{a.id} is not held")
-        print(f"approved {a.id}; the next dispatch may run it")
-    elif a.cmd == "agents":
-        for name, spec in load_config().agents.items():
-            row = conn.execute("SELECT * FROM agents WHERE name = ?", (name,)).fetchone()
-            state = "up" if is_up(conn, name) else f"down until {stamp(row['down_until'])}  {row['reason']}"
-            print(f"{name:<10} {'read+edit' if spec.get('cmd_edit') else 'read only':<10} "
-                  f"parallel {spec.get('parallel', 1):<3} {state}")
-            if a.expanded:
-                for key in ("cmd", "cmd_edit", "cmd_resume", "cmd_edit_resume"):
-                    if spec.get(key):
-                        print(f"  {key}: {shlex.join(spec[key])}")
-    elif a.cmd == "down":
-        set_down(conn, a.name, a.minutes, a.reason)
-    elif a.cmd == "up":
-        set_up(conn, a.name)
-    elif a.cmd == "status":
-        color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
-        print(render_status(conn, a.stale, shutil.get_terminal_size((120, 24)).columns, color))
-    elif a.cmd == "ui":
-        need(sys.stdout.isatty(), "ui needs a terminal; use status to print the board")
-        from .tui import run_ui  # Textual is only needed here, so the other commands start without importing it
-        run_ui(conn, a.stale)
-    elif a.cmd == "dispatch":
-        try:
-            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # launchd stops us with SIGTERM: a clean stop, not a crash
-        except ValueError:
-            pass  # handlers can only be installed on the main thread; tests may call main from another
-        while True:
-            dispatch(conn, timeout=a.timeout, dry_run=a.dry_run, jobs=a.jobs)
-            if not a.loop:
-                break
-            time.sleep(a.loop)
+def cmd_where(a):
+    for label, path, why in paths.describe():
+        print(f"{label:<7} {path}  ({why}){'' if path.exists() else '  [not created yet]'}")
+
+
+def cmd_init(a):
+    print("\n".join(init(a.agent, a.force)))
+
+
+def cmd_doctor(a):
+    lines, errors = doctor()
+    print("\n".join(lines))
+    sys.exit(1 if errors else 0)
+
+
+def cmd_add(a, conn):
+    roots = load_config().roots if paths.agents_file().exists() else []  # no file yet: any folder goes
+    try:
+        folder = check_new_task(conn, a.to[0] if a.to else None, a.strict, a.cwd, a.edit, a.commit, a.follow, roots)
+    except ValueError as err:
+        sys.exit(f"refused: {err}")
+    if a.run and (a.edit or a.commit):
+        # An agent asked for an edit task: hold it for a person, and keep it to the folder the agent was given.
+        own = get(conn, a.run)
+        own_cwd = own["cwd"] if own else None
+        need(own_cwd and folder and paths.inside(folder, own_cwd),
+             f"an edit task added from inside task {a.run} must stay in that task's folder"
+             + (f" ({own_cwd})" if own_cwd else ""))
+        if not a.hold:
+            a.hold = True
+            print(f"held: an edit task added from inside task {a.run} waits for `nextrunner ok`", file=sys.stderr)
+    if len(a.to) > 1:
+        ids = fan_out(conn, a.title, a.body, a.to, cwd=folder, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold)
+        print("\n".join(ids))
+    else:
+        print(add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, folder, a.by, a.edit, a.commit,
+                  a.follow, a.hold))
+
+
+def cmd_list(a, conn):
+    tasks = list_tasks(conn, show_all=a.all, since=a.since, until=a.until)
+    if a.json:
+        print(json.dumps([dict(t) | {"status": shown_status(t)} for t in tasks], indent=2))
+    id_width = max((len(t["id"]) for t in tasks), default=0)
+    for t in [] if a.json else tasks:
+        who = t["claimed_by"] if t["status"] == "running" else (t["assignee"] or "anyone")
+        level = "commit" if t["commit_changes"] else "edit" if t["edit"] else "read"
+        print(f"{t['id']:<{id_width}}  {shown_status(t):<8} {who:<14} {level:<6} {t['title']}")
+
+
+def cmd_show(a, conn):
+    task = get(conn, a.id)
+    need(task, f"no task {a.id}")
+    if a.json:
+        events = [dict(e) for e in task_events(conn, a.id)]
+        print(json.dumps(dict(task) | {"status": shown_status(task), "events": events}, indent=2))
+    else:
+        print_task(conn, task)
+
+
+def cmd_compare(a, conn):
+    tasks = siblings(conn, a.id)
+    need(tasks, f"no task {a.id}")
+    if a.json:
+        print(json.dumps([dict(t) | {"status": shown_status(t)} for t in tasks], indent=2))
+    else:
+        print(render_compare(tasks, shutil.get_terminal_size((100, 24)).columns))
+
+
+def cmd_claim(a, conn):
+    token = claim(conn, a.id, a.agent, a.ttl, a.steal)
+    need(token, f"{a.id} is not free for {a.agent}")
+    print(f"claimed {a.id} as {a.agent}, token {token}")
+
+
+def cmd_next(a, conn):
+    got = claim_next(conn, a.agent, a.ttl)
+    need(got, f"no free task for {a.agent}")
+    print_task(conn, get(conn, got[0]))
+    print(f"\ntoken: {got[1]}")
+
+
+def cmd_note(a, conn):
+    need(get(conn, a.id), f"no task {a.id}")
+    note(conn, a.id, a.agent, a.text)
+
+
+def cmd_beat(a, conn):
+    need(beat(conn, a.id, a.agent, a.ttl, a.token), f"{a.agent} does not hold {a.id}")
+
+
+def cmd_done(a, conn):
+    need(done(conn, a.id, a.agent, a.result, a.token), f"{a.agent} does not hold {a.id}")
+
+
+def cmd_release(a, conn):
+    need(release(conn, a.id, a.agent, a.reason, token=a.token), f"{a.agent} does not hold {a.id}")
+
+
+def cmd_reopen(a, conn):
+    need(reopen(conn, a.id), f"{a.id} is not blocked, done or cancelled")
+
+
+def cmd_cancel(a, conn):
+    need(get(conn, a.id), f"no task {a.id}")
+    need(cancel(conn, a.id, a.by, a.reason), f"{a.id} is running, done or already cancelled")
+
+
+def cmd_ok(a, conn):
+    need(get(conn, a.id), f"no task {a.id}")
+    need(approve(conn, a.id, a.by), f"{a.id} is not held")
+    print(f"approved {a.id}; the next dispatch may run it")
+
+
+def cmd_agents(a, conn):
+    for name, spec in load_config().agents.items():
+        row = agent_row(conn, name)
+        state = "up" if is_up(conn, name) else f"down until {stamp(row['down_until'])}  {row['reason']}"
+        print(f"{name:<10} {'read+edit' if spec.get('cmd_edit') else 'read only':<10} "
+              f"parallel {spec.get('parallel', 1):<3} {state}")
+        if a.expanded:
+            for key in ("cmd", "cmd_edit", "cmd_resume", "cmd_edit_resume"):
+                if spec.get(key):
+                    print(f"  {key}: {shlex.join(spec[key])}")
+
+
+def cmd_down(a, conn):
+    set_down(conn, a.name, a.minutes, a.reason)
+
+
+def cmd_up(a, conn):
+    set_up(conn, a.name)
+
+
+def cmd_dispatch(a, conn):
+    try:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # launchd stops us with SIGTERM: a clean stop, not a crash
+    except ValueError:
+        pass  # handlers can only be installed on the main thread; tests may call main from another
+    while True:
+        dispatch(conn, timeout=a.timeout, dry_run=a.dry_run, jobs=a.jobs)
+        if not a.loop:
+            break
+        time.sleep(a.loop)
+
+
+def cmd_status(a, conn):
+    color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    print(render_status(conn, a.stale, shutil.get_terminal_size((120, 24)).columns, color))
+
+
+def cmd_ui(a, conn):
+    need(sys.stdout.isatty(), "ui needs a terminal; use status to print the board")
+    from .tui import run_ui  # Textual is only needed here, so the other commands start without importing it
+    run_ui(conn, a.stale)

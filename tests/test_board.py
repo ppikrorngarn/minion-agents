@@ -1102,6 +1102,18 @@ class BodyFileTest(Base):
             with self.subTest(args=args), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 self.add(*args)
 
+    def test_prepare_brief_reads_and_fills_before_the_board(self):
+        path = Path(self.tmp.name) / "brief.md"
+        path.write_text("Review {PR_URL}.\n")
+        p = cli.build_parser()
+        a = p.parse_args(["add", "x", "--body-file", str(path), "--fill", "PR_URL=http://p"])
+        cli.prepare_brief(a, p)
+        self.assertEqual(a.body, "Review http://p.")
+        a = p.parse_args(["add", "x", "--body", "still {LEFT}", "--fill", "OTHER=1"])
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            cli.prepare_brief(a, p)
+        self.assertIn("{LEFT}", err.getvalue())
+
 
 class ListByDateTest(Base):
     """nextrunner list --since / --until pick tasks by when they last changed."""
@@ -1137,6 +1149,17 @@ class ListByDateTest(Base):
             with self.subTest(args=args), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), \
                     mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
                 cli.main(["list", *args])
+
+    def test_list_tasks_query_picks_by_last_change(self):
+        old = board.add(self.conn, "old and done")
+        board.claim(self.conn, old, "alpha"); board.done(self.conn, old, "alpha", "ok")
+        self.conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (time.mktime((2026, 10, 5, 9, 0, 0, 0, 0, -1)), old))
+        open_task = board.add(self.conn, "open")
+        self.assertEqual([t["id"] for t in view.list_tasks(self.conn)], [open_task])
+        self.assertEqual([t["id"] for t in view.list_tasks(self.conn, show_all=True)], [old, open_task])
+        day = view.list_tasks(self.conn, since=time.mktime((2026, 10, 5, 0, 0, 0, 0, 0, -1)),
+                              until=time.mktime((2026, 10, 6, 0, 0, 0, 0, 0, -1)))
+        self.assertEqual([t["id"] for t in day], [old])  # a date range includes done tasks
 
 
 class HoldTest(Base):
@@ -1925,6 +1948,86 @@ class AgentsCommandTest(Base):
         self.assertRegex(lines[0], r"^alpha\s+read\+edit\s+parallel 3\s+up$")
         self.assertRegex(lines[1], r"^beta\s+read only\s+parallel 1\s+up$")
 
+    def test_shows_a_resting_agent_and_expanded_commands(self):
+        path = Path(self.tmp.name) / "agents.json"
+        path.write_text('{"alpha": {"cmd": ["x", "--flag"], "cmd_edit": ["y"]}}')
+        agents.set_down(self.conn, "alpha", 30, "You've hit your usage limit")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(path)}), \
+                contextlib.redirect_stdout(out):
+            cli.main(["agents", "--expanded"])
+        text = out.getvalue()
+        self.assertIn("down until", text)
+        self.assertIn("You've hit your usage limit", text)
+        self.assertIn("  cmd: x --flag", text)
+        self.assertIn("  cmd_edit: y", text)
+
+
+class CliCommandsTest(Base):
+    """The commands an agent or person runs by hand, each through its own function in cli."""
+
+    def cli(self, *args):
+        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        with env, contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(list(args))
+        return out.getvalue()
+
+    def refused(self, *args):
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+            cli.main(list(args))
+        return str(stop.exception)
+
+    def test_claim_note_beat_done_with_a_token(self):
+        t = board.add(self.conn, "by hand")
+        out = self.cli("claim", t, "--as", "alpha")
+        self.assertIn(f"claimed {t} as alpha, token ", out)
+        token = out.split("token ")[1].strip()
+        self.cli("note", t, "--as", "alpha", "halfway")
+        self.cli("beat", t, "--as", "alpha", "--token", token)
+        self.cli("done", t, "--as", "alpha", "--result", "finished", "--token", token)
+        self.assertEqual((self.status(t), db.get(self.conn, t)["result"]), ("done", "finished"))
+        self.assertIn(("alpha", "note"), self.kinds(t))
+        self.assertIn("does not hold", self.refused("beat", t, "--as", "alpha"))
+        self.assertIn("does not hold", self.refused("done", t, "--as", "alpha", "--result", "late"))
+        self.assertIn("no task", self.refused("note", "t_nope", "--as", "alpha", "text"))
+
+    def test_next_prints_the_task_and_a_token(self):
+        t = board.add(self.conn, "oldest")
+        out = self.cli("next", "--as", "alpha")
+        self.assertIn(t, out)
+        self.assertIn("token: ", out)
+        self.assertEqual(self.status(t), "running")
+        self.assertIn("no free task", self.refused("next", "--as", "alpha"))
+
+    def test_release_hands_the_task_back(self):
+        t = board.add(self.conn, "hand back")
+        self.cli("claim", t, "--as", "alpha")
+        self.cli("release", t, "--as", "alpha", "--reason", "need a human")
+        self.assertEqual(self.status(t), "ready")
+        self.assertIn("does not hold", self.refused("release", t, "--as", "beta"))
+
+    def test_reopen_puts_a_cancelled_task_back(self):
+        t = board.add(self.conn, "changed my mind")
+        self.cli("cancel", t)
+        self.cli("reopen", t)
+        self.assertEqual(self.status(t), "ready")
+        self.assertIn("not blocked, done or cancelled", self.refused("reopen", t))
+
+    def test_down_and_up_change_an_agent_by_hand(self):
+        self.cli("down", "alpha", "--minutes", "30", "--reason", "resting")
+        self.assertFalse(agents.is_up(self.conn, "alpha"))
+        self.cli("up", "alpha")
+        self.assertTrue(agents.is_up(self.conn, "alpha"))
+
+    def test_show_json_has_the_events(self):
+        t = board.add(self.conn, "shown")
+        board.note(self.conn, t, "alpha", "a checkpoint")
+        row = json.loads(self.cli("show", t, "--json"))
+        self.assertEqual(row["id"], t)
+        self.assertEqual([e["kind"] for e in row["events"]], ["created", "note"])
+        self.assertIn("no task", self.refused("show", "t_nope"))
+
 
 # A fake agent that starts a numbered session, and a resume command that says which session it continued.
 FRESH = [PY, "-c", "import sys, secrets; print('chatter'); print('session_id: s-' + secrets.token_hex(3)); "
@@ -2061,3 +2164,15 @@ class UiHelpersTest(Base):
     def test_ui_refuses_without_a_terminal(self):
         with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), self.assertRaises(SystemExit):
             cli.main(["ui"])
+
+
+class FinalNewlineTest(unittest.TestCase):
+    """Every source file ends with a newline, so diffs stay clean."""
+
+    def test_every_source_file_ends_with_a_newline(self):
+        src = Path(__file__).resolve().parents[1] / "src" / "nextrunner"
+        files = sorted(src.glob("*.py"))
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(file=path.name):
+                self.assertTrue(path.read_bytes().endswith(b"\n"), "missing final newline")
