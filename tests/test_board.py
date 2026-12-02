@@ -600,6 +600,15 @@ class JobsTest(Base):
                 contextlib.redirect_stderr(io.StringIO()):
             cli.main(["dispatch", "--jobs", "0"])
 
+    def test_loop_must_be_a_number_of_seconds_above_0(self):
+        for loop in ("0", "-5", "nan", "inf"):
+            err = io.StringIO()
+            with self.subTest(loop=loop), mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), \
+                    self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(err):
+                cli.main(["dispatch", "--loop", loop])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("--loop must be", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -1936,6 +1945,14 @@ class ParallelTest(Base):
         self.assertEqual({db.get(self.conn, t)["result"] for t in ids}, {"peak 1"})
 
 
+class IdClashTest(Base):
+    def test_other_integrity_errors_are_not_retried(self):
+        with mock.patch.object(board, "new_task_id", wraps=board.new_task_id) as draw:
+            with self.assertRaises(sqlite3.IntegrityError):
+                board.add(self.conn, None)  # title is NOT NULL: not an ID clash, so no second draw
+        self.assertEqual(draw.call_count, 1)
+
+
 class AgentsCommandTest(Base):
     def test_shows_parallel_per_agent(self):
         path = Path(self.tmp.name) / "agents.json"
@@ -1961,6 +1978,34 @@ class AgentsCommandTest(Base):
         self.assertIn("You've hit your usage limit", text)
         self.assertIn("  cmd: x --flag", text)
         self.assertIn("  cmd_edit: y", text)
+
+
+class DownUpTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.agents_file = Path(self.tmp.name) / "agents.json"
+        self.agents_file.write_text('{"alpha": {"cmd": ["x"]}}')
+        self.env = {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(self.agents_file)}
+
+    def refused(self, *args):
+        with mock.patch.dict(os.environ, self.env), self.assertRaises(SystemExit) as stop:
+            cli.main(list(args))
+        return str(stop.exception.code)
+
+    def test_down_takes_only_a_configured_agent(self):
+        self.assertIn("not an agent in agents.json", self.refused("down", "typo"))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0], 0)
+        with mock.patch.dict(os.environ, self.env):
+            cli.main(["down", "alpha", "--minutes", "5"])
+        self.assertFalse(agents.is_up(self.conn, "alpha"))
+
+    def test_up_clears_a_rest_row_even_for_a_name_not_in_agents_json(self):
+        agents.set_down(self.conn, "gone", 60, "removed from agents.json")
+        with mock.patch.dict(os.environ, self.env):
+            cli.main(["up", "gone"])
+        self.assertTrue(agents.is_up(self.conn, "gone"))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0], 0)
+        self.assertIn("has no rest row", self.refused("up", "typo"))
 
 
 class CliCommandsTest(Base):
@@ -2015,10 +2060,13 @@ class CliCommandsTest(Base):
         self.assertIn("not blocked, done or cancelled", self.refused("reopen", t))
 
     def test_down_and_up_change_an_agent_by_hand(self):
-        self.cli("down", "alpha", "--minutes", "30", "--reason", "resting")
-        self.assertFalse(agents.is_up(self.conn, "alpha"))
-        self.cli("up", "alpha")
-        self.assertTrue(agents.is_up(self.conn, "alpha"))
+        path = Path(self.tmp.name) / "agents.json"
+        path.write_text('{"alpha": {"cmd": ["x"]}}')
+        with mock.patch.dict(os.environ, {"NEXTRUNNER_AGENTS": str(path)}):
+            self.cli("down", "alpha", "--minutes", "30", "--reason", "resting")
+            self.assertFalse(agents.is_up(self.conn, "alpha"))
+            self.cli("up", "alpha")
+            self.assertTrue(agents.is_up(self.conn, "alpha"))
 
     def test_show_json_has_the_events(self):
         t = board.add(self.conn, "shown")

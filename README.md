@@ -235,6 +235,9 @@ A task someone claimed by hand while the pass was looking at it is left to its n
 
 `nextrunner agents` shows who is resting and why: the line of the agent's output
 that matched. `nextrunner up NAME` and `nextrunner down NAME` change that by hand.
+`down` takes only an agent in `agents.json`, so a typo is refused instead of resting
+a name nobody starts; `up` also takes a name with a rest row on the board, so a row
+left by an agent removed from `agents.json` (or an old typo) can be cleared.
 
 ### Commits for `--commit` tasks
 
@@ -527,7 +530,8 @@ PYTHONPATH=src python3 -m unittest -v   # or: uv run python -m unittest -v
 ```
 
 `.github/workflows/test.yml` runs them on Linux, macOS and Windows, on Python
-3.10 and 3.13, for every push and pull request.
+3.10 and 3.13, for every push and pull request, and runs `ruff check --select F,B src tests`
+to catch unused imports and common bugs.
 
 ## Giving the board to your agents
 

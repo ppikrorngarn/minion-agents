@@ -279,7 +279,7 @@ class TaskDetail(VerticalScroll):
                 [("Brief", task["body"])] if task["body"] else []
         sections += [("", "")] * (2 - len(sections))
         complete = True
-        for (label, text), suffix in zip(sections, ("", "2")):
+        for (label, text), suffix in zip(sections, ("", "2"), strict=False):
             self.query_one(f"#d-label{suffix}").update(Text(label))
             complete &= self.set_markdown(f"d-body{suffix}", text)
         self.query_one("#d-events-label").update(Text("Events"))
@@ -517,7 +517,7 @@ class BoardApp(App):
                 table.add_row(*row, key=task_id)
         else:
             for task_id, row in cells.items():
-                for key, value in zip(("icon", "id", "agent", "last", "title"), row):
+                for key, value in zip(("icon", "id", "agent", "last", "title"), row, strict=True):
                     table.update_cell(task_id, key, value)
 
     def refresh_board(self):

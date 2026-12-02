@@ -29,7 +29,7 @@ def parse_agent(text):
     name, sep, command = text.partition("=")
     name, words = name.strip(), split_command(command)
     if not sep or not name or not words:
-        raise SystemExit(f"--agent wants NAME='command and arguments', not {text!r}")
+        raise ValueError(f"--agent wants NAME='command and arguments', not {text!r}")
     if not any("{prompt}" in word for word in words):
         words.append("{prompt}")
     return name, {"cmd": words, "reply": "stdout"}
@@ -40,11 +40,12 @@ def init(agent_args=(), force=False):
 
     With no --agent it writes the annotated-by-example template (placeholder commands to replace).
     With --agent NAME='command ...' (repeatable) it writes just those agents, read-only, each
-    answering on stdout. Never overwrites unless force.
+    answering on stdout. Never overwrites unless force. Raises ValueError for bad --agent text
+    or an existing file without force; the command line turns that into its error message.
     """
     path = paths.agents_file()
     if path.exists() and not force:
-        raise SystemExit(f"{path} already exists; edit it, or run again with --force to replace it")
+        raise ValueError(f"{path} already exists; edit it, or run again with --force to replace it")
     if agent_args:
         text = json.dumps(dict(parse_agent(a) for a in agent_args), indent=2) + "\n"
     else:

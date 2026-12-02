@@ -350,16 +350,16 @@ def git_snapshot(cwd):
     if status.returncode:  # a stale index.lock, a permissions error: no snapshot is safer than a wrong one
         return None
     parts = status.stdout.split("\0")
-    paths, i = set(), 0
+    changed, i = set(), 0
     while i < len(parts):
         entry, i = parts[i], i + 1
         if len(entry) < 4:
             continue
-        paths.add(entry[3:])
+        changed.add(entry[3:])
         if entry[0] in "RC":  # a rename lists the old path next
-            paths.add(parts[i])
+            changed.add(parts[i])
             i += 1
-    return top, {p: _file_hash(top / p) for p in paths}, config
+    return top, {p: _file_hash(top / p) for p in changed}, config
 
 
 def commit_changes(task, agent, before, reply):
