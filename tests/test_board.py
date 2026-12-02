@@ -1520,7 +1520,7 @@ class RootsTest(Base):
 
     def test_add_form_cancels_on_a_bad_agents_file_instead_of_closing_the_ui(self):
         agents_file = Path(self.tmp.name) / "agents.json"
-        agents_file.write_text('{"$roots": "not a list"}')
+        agents_file.write_text('{"$roots": "not a list", "alpha": {"cmd": ["x"]}}')
         task_id, message = forms.add_from_answers(self.conn, {"title": "x"})
         self.assertIsNone(task_id)
         self.assertTrue(message.startswith("cancelled: "))
