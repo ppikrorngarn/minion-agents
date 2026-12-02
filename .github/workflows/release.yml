@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-14, name: nextrunner-macos-arm64}
+          - {os: macos-15, name: nextrunner-macos-arm64}
           - {os: macos-15-intel, name: nextrunner-macos-x64}
           - {os: ubuntu-latest, name: nextrunner-linux-x64}
           - {os: ubuntu-24.04-arm, name: nextrunner-linux-arm64}
