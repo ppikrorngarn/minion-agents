@@ -1,9 +1,12 @@
 """Running one agent on one task: the prompt, the session, the process, the commit."""
 import hashlib
 import json
+import os
 import re
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -93,6 +96,129 @@ def usage_line(spec_usage, text):
     return " ".join(parts)
 
 
+def stop_group(proc):
+    """Kill the agent and the processes it started (tools, shells), not just the agent itself.
+
+    Never raises OSError: a process that is already gone, or one we may not kill
+    (EPERM / PermissionError), must not stop us from killing the others.
+    """
+    if os.name == "nt":
+        try:
+            os.kill(proc.pid, signal.CTRL_BREAK_EVENT)  # reaches the group made with CREATE_NEW_PROCESS_GROUP
+        except OSError:
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()  # the group is already gone
+            except OSError:
+                pass
+
+
+_live = set()                  # the agent processes running right now, for stop_all
+_live_lock = threading.Lock()
+_stopping = False              # set by stop_all: no new agent may start until reset_stop
+
+
+def reset_stop():
+    """Allow agents to start again. dispatch() calls this at the start of every pass,
+    because `dispatch --loop` and the tests call dispatch() many times in one process."""
+    global _stopping
+    with _live_lock:
+        _stopping = False
+
+
+def stop_all():
+    """Stop every agent that is running now. The agents are in their own process groups,
+    so Ctrl+C (or SIGTERM) on the dispatcher does not reach them by itself."""
+    global _stopping
+    with _live_lock:
+        _stopping = True
+        procs = list(_live)
+    for proc in procs:
+        try:
+            stop_group(proc)
+        except OSError:
+            pass  # one agent we cannot kill must not leave the others alive
+
+
+def start_and_wait(cmd, cwd, timeout, env, stdin):
+    """Start one agent in its own process group and wait for it. Returns a CompletedProcess.
+
+    A timed-out run must stop everything the agent started, so nothing keeps
+    working on the task's folder after it goes to another agent;
+    subprocess.run would kill only the agent itself. Raises TimeoutExpired
+    (holding what was printed) or OSError.
+    """
+    group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    with _live_lock:
+        if _stopping:
+            raise OSError("dispatcher is stopping")
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, **group)
+    with _live_lock:
+        _live.add(proc)
+    try:
+        with _live_lock:
+            stopping = _stopping
+        if stopping:  # stop_all ran between Popen and registration: kill it at once, do not let it run
+            stop_group(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            raise OSError("dispatcher is stopping")
+        stdout, stderr = proc.communicate(input=stdin, timeout=timeout)
+    except subprocess.TimeoutExpired as err:
+        stop_group(proc)
+        try:
+            err.output, err.stderr = proc.communicate(timeout=5)  # keep what it printed before time ran out
+        except subprocess.TimeoutExpired:
+            err.output, err.stderr = "", ""  # a grandchild that escaped the group still holds the pipes
+        try:
+            proc.wait(timeout=5)  # reap the killed agent even when the pipes stayed open
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    finally:
+        with _live_lock:
+            _live.discard(proc)
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def read_reply(mode, proc, out, session_re=None):
+    """The agent's answer and whether the run succeeded, from where `mode` says the answer is."""
+    ok, reply = proc.returncode == 0, proc.stdout.strip()
+    if session_re and mode == "stdout":
+        match = re.search(session_re, proc.stdout, re.M)
+        if match:
+            reply = proc.stdout[proc.stdout.find("\n", match.end()) + 1:].strip() \
+                if "\n" in proc.stdout[match.end():] else ""  # the reply is what follows the session line
+    if mode == "file":
+        reply = out.read_text().strip() if out.exists() else ""
+    elif mode.startswith("json:"):
+        try:
+            data = json.loads(proc.stdout)
+            reply, ok = str(data.get(mode[5:], "")).strip(), ok and not data.get("is_error")
+        except ValueError:
+            ok = False
+    return ok, reply
+
+
+def find_session(session_re, proc):
+    """The session ID the program printed: stdout first, then stderr. None when there is no match."""
+    if not session_re:
+        return None
+    match = re.search(session_re, proc.stdout, re.M) or re.search(session_re, proc.stderr, re.M)
+    return match.group(1) if match else None
+
+
 def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=None, trace=None, usage=None,
               env=None):
     """Start one agent and wait. Returns (ok, reply or error text, session ID or None, run line).
@@ -111,31 +237,15 @@ def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=N
         cmd = [part.format(prompt=prompt, cwd=cwd, out=out, board=board, session=session or "") for part in cmd]
         started, mono = time.time(), time.monotonic()
         try:
-            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env,
-                                  **({"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}))
+            proc = start_and_wait(cmd, cwd, timeout, env, stdin)
         except subprocess.TimeoutExpired as err:
             write_trace(trace, cmd, cwd, started, mono, err, f"timed out after {timeout}s", stdin)
             return False, f"timed out after {timeout}s", session, run_line(mono, None, "", trace)
         except OSError as err:
             write_trace(trace, cmd, cwd, started, mono, None, str(err), stdin)
             return False, str(err), session, run_line(mono, None, "", trace)
-        ok, reply = proc.returncode == 0, proc.stdout.strip()
-        found = None
-        if session_re:
-            match = re.search(session_re, proc.stdout, re.M)
-            if match and mode == "stdout":
-                reply = proc.stdout[proc.stdout.find("\n", match.end()) + 1:].strip() \
-                    if "\n" in proc.stdout[match.end():] else ""  # the reply is what follows the session line
-            match = match or re.search(session_re, proc.stderr, re.M)
-            found = match.group(1) if match else None
-        if mode == "file":
-            reply = out.read_text().strip() if out.exists() else ""
-        elif mode.startswith("json:"):
-            try:
-                data = json.loads(proc.stdout)
-                reply, ok = str(data.get(mode[5:], "")).strip(), ok and not data.get("is_error")
-            except ValueError:
-                ok = False
+        ok, reply = read_reply(mode, proc, out, session_re)
+        found = find_session(session_re, proc)
     # The session ID is for the board, which resumes it later, so it must come from the program, not from
     # the text the model wrote: a resumed run keeps the session it was given, and an ID that also appears
     # in the reply is treated as part of the reply.

@@ -11,7 +11,8 @@ from .agents import COOLDOWN_MIN, TRANSIENT_HITS, TRANSIENT_MIN, classify, limit
 from .board import claim, done, last_session, release
 from .config import load_config
 from .db import CLAIMABLE, board_dir, get, log, now, tx
-from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, run_agent, run_hook
+from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, reset_stop, run_agent, run_hook, \
+    stop_all
 
 # Set in the environment of every agent the dispatcher starts, to the ID of the task it is
 # running. The command line reads it: inside a run, the commands that are a person's call
@@ -190,51 +191,56 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
         roots = cfg.roots if roots is None else roots
     hooks = hooks or {}
     roots = roots or []
+    reset_stop()  # a new pass may start agents even if an earlier pass was stopped
     free = conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} ORDER BY created_at, rowid", {"now": now()}).fetchall()
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        p = Pass(conn, agents, timeout, say, hooks, pool)
-        p.pending = [row["id"] for row in free]  # oldest first; a failed task goes back to the front
-        while p.pending or p.running:
-            busy = Counter(agent for _, agent, *_ in p.running.values())
-            wake = None                    # when the earliest short rest a pending task waits on ends
-            for task_id in list(p.pending):
-                if len(p.running) >= max(1, jobs):
-                    break
-                task = get(conn, task_id)
-                if task["assignee"] and task["assignee"] not in agents:
-                    p.pending.remove(task_id)  # no starter for this name: someone pulls the task by hand
-                    continue
-                agent, why = pick_agent(conn, task, agents, busy)
-                if agent and task["edit"] and outside_roots(task["cwd"] or str(p.board), roots):
-                    agent, why = None, "blocked: " + outside_roots(task["cwd"] or str(p.board), roots)
-                if why == "busy":
-                    continue  # its agent is running another task; look again when a run ends
-                if why == "waiting":
-                    back = rest_ends(conn, task, agents)
-                    if back and back - now() <= TRANSIENT_MIN * 60:
-                        wake = min(wake or back, back)  # a short rest: keep the task and come back to it
+        try:
+            p = Pass(conn, agents, timeout, say, hooks, pool)
+            p.pending = [row["id"] for row in free]  # oldest first; a failed task goes back to the front
+            while p.pending or p.running:
+                busy = Counter(agent for _, agent, *_ in p.running.values())
+                wake = None                    # when the earliest short rest a pending task waits on ends
+                for task_id in list(p.pending):
+                    if len(p.running) >= max(1, jobs):
+                        break
+                    task = get(conn, task_id)
+                    if task["assignee"] and task["assignee"] not in agents:
+                        p.pending.remove(task_id)  # no starter for this name: someone pulls the task by hand
+                        continue
+                    agent, why = pick_agent(conn, task, agents, busy)
+                    if agent and task["edit"] and outside_roots(task["cwd"] or str(p.board), roots):
+                        agent, why = None, "blocked: " + outside_roots(task["cwd"] or str(p.board), roots)
+                    if why == "busy":
+                        continue  # its agent is running another task; look again when a run ends
+                    if why == "waiting":
+                        back = rest_ends(conn, task, agents)
+                        if back and back - now() <= TRANSIENT_MIN * 60:
+                            wake = min(wake or back, back)  # a short rest: keep the task and come back to it
+                            continue
+                        p.pending.remove(task_id)
+                        until = f" until {clock(back)}" if back else ""
+                        say(f"{task_id} waiting: every agent that could take it is resting{until}; "
+                            f"run dispatch again later, or use --loop")
                         continue
                     p.pending.remove(task_id)
-                    until = f" until {clock(back)}" if back else ""
-                    say(f"{task_id} waiting: every agent that could take it is resting{until}; "
-                        f"run dispatch again later, or use --loop")
+                    if not agent:
+                        p.block(task, why)
+                        continue
+                    if dry_run:
+                        say(f"{task_id} would go to {agent}")
+                        continue
+                    if p.start(task, agent):
+                        busy[agent] += 1
+                if not p.running:
+                    if wake is None:
+                        break  # nothing started and nothing left to wait for
+                    sleep(max(0.0, wake - now()) + 0.5)  # the only pending tasks wait on a short rest
                     continue
-                p.pending.remove(task_id)
-                if not agent:
-                    p.block(task, why)
-                    continue
-                if dry_run:
-                    say(f"{task_id} would go to {agent}")
-                    continue
-                if p.start(task, agent):
-                    busy[agent] += 1
-            if not p.running:
-                if wake is None:
-                    break  # nothing started and nothing left to wait for
-                sleep(max(0.0, wake - now()) + 0.5)  # the only pending tasks wait on a short rest
-                continue
-            finished, _ = wait(p.running, return_when=FIRST_COMPLETED)
-            for future in finished:
-                again = p.finish(future)
-                if again:
-                    p.pending.insert(0, again)
+                finished, _ = wait(p.running, return_when=FIRST_COMPLETED)
+                for future in finished:
+                    again = p.finish(future)
+                    if again:
+                        p.pending.insert(0, again)
+        except BaseException:  # Ctrl+C or SystemExit: the agents are in their own groups, stop them too
+            stop_all()
+            raise
