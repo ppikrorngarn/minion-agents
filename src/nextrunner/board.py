@@ -1,12 +1,13 @@
-"""Tasks and events: add, claim, note, beat, done, release, reopen."""
+"""Tasks and events: add, claim, note, beat, done, release, reopen, cancel, delete."""
 import hashlib
 import os
 import secrets
+import shutil
 import sqlite3
 
 from .agents import outside_roots
 from .db import APPROVED, BEAT, CANCELLED, CLAIMABLE, CLAIMED, CREATED, DONE, FAILED, FAILED_BEFORE_REOPEN, FAN_OUT, \
-    LIMITED, NOTE, RELEASED, REOPENED, SESSION, get, log, now, tx
+    LIMITED, NOTE, RELEASED, REOPENED, SESSION, board_dir, get, log, now, tx
 
 ME = os.environ.get("NEXTRUNNER_AGENT", "human")
 
@@ -231,6 +232,68 @@ def reopen(conn, task_id, by=ME):
                          (FAILED_BEFORE_REOPEN, task_id, FAILED))
             log(conn, task_id, by, REOPENED)
     return ok
+
+
+def pick_for_delete(conn, everything=False, before=None):
+    """IDs of the tasks `delete --finished` (done and cancelled) or `delete --all` would take, oldest first.
+
+    With `before`, only tasks last changed before that time.
+    """
+    clauses, params = [], {}
+    if not everything:
+        clauses.append("status IN ('done', 'cancelled')")
+    if before is not None:
+        clauses.append("updated_at < :before"); params["before"] = before
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return [r["id"] for r in conn.execute(f"SELECT id FROM tasks {where} ORDER BY created_at, rowid", params)]
+
+
+def plan_delete(conn, task_ids):
+    """(IDs that may go, {ID: why it stays}) for a delete of `task_ids`. Changes nothing.
+
+    A task someone is running stays (one whose claim ran out may go, as with cancel).
+    So does a task that a kept task follows, because a follow-up shows its earlier
+    task's result; deleting both in one call is fine.
+    """
+    t, keep, wanted = now(), {}, {}
+    for task_id in dict.fromkeys(task_ids):
+        task = get(conn, task_id)
+        if task is None:
+            keep[task_id] = "no such task"
+        elif task["status"] == "running" and (task["claim_expires"] or 0) >= t:
+            keep[task_id] = f"running ({task['claimed_by']})"
+        else:
+            wanted[task_id] = task
+    changed = True
+    while changed:  # dropping one task can make the task it follows stay too
+        changed = False
+        for task_id in list(wanted):
+            later = conn.execute("SELECT id FROM tasks WHERE follows = ? ORDER BY created_at, rowid",
+                                 (task_id,)).fetchall()
+            staying = [r["id"] for r in later if r["id"] not in wanted]
+            if staying:
+                keep[task_id] = f"{staying[0]} follows it"
+                del wanted[task_id]
+                changed = True
+    return list(wanted), keep
+
+
+def delete(conn, task_ids):
+    """Remove tasks for good: the task, its events and its run logs. Returns (deleted IDs, {ID: why it stays}).
+
+    The plan is made again inside the transaction, so a task claimed since the
+    caller looked is kept. There is no undo.
+    """
+    with tx(conn):
+        gone, keep = plan_delete(conn, task_ids)
+        for task_id in gone:
+            conn.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    runs = board_dir(conn) / "runs"
+    for task_id in gone:
+        if task_id and task_id not in (".", "..") and "/" not in task_id and os.sep not in task_id:
+            shutil.rmtree(runs / task_id, ignore_errors=True)  # a missing or half-removed folder is no reason to fail
+    return gone, keep
 
 
 def last_session(conn, task_id, agent=None):
