@@ -266,6 +266,34 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(board.get(self.conn, self.first)["status"], "ready")
 
+    async def test_shift_d_deletes_the_selected_task_after_yes(self):
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            self.assertEqual(app.selected, self.first)
+            await pilot.press("D")
+            await pilot.pause()
+            await pilot.press(*"no", "enter")  # anything but yes keeps it
+            await pilot.pause()
+            self.assertIsNotNone(board.get(self.conn, self.first))
+            await pilot.press("D")
+            await pilot.pause()
+            await pilot.press(*"yes", "enter")
+            await until(pilot, lambda: board.get(self.conn, self.first) is None)
+            self.assertIsNone(board.get(self.conn, self.first))
+            self.assertEqual(app.query_one(DataTable).row_count, 1)
+
+    async def test_shift_d_leaves_a_running_task_alone(self):
+        board.claim(self.conn, self.first, "alpha", ttl=600)
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app.selected = self.first
+            await pilot.press("D")
+            await pilot.pause()
+            self.assertEqual(board.get(self.conn, self.first)["status"], "running")
+            self.assertEqual(len(app.screen_stack), 1)  # no question was asked
+
     async def test_reopen_a_blocked_task(self):
         self.conn.execute("UPDATE tasks SET status = 'blocked' WHERE id = ?", (self.first,))
         app = self.app()

@@ -21,7 +21,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, Markdown, Select, Static
 
 from . import paths
-from .board import approve, cancel, reopen
+from .board import approve, cancel, delete, plan_delete, reopen
 from .config import ConfigError, load_config
 from .db import APPROVED, BEAT, BLOCKED, CANCELLED, CLAIMED, COMMIT, CREATED, DONE, FAILED, FAN_OUT, HOOK, LIMITED, \
     NOTE, REOPENED, RELEASED, RUN, SESSION, get
@@ -378,6 +378,7 @@ class BoardApp(App):
         Binding("y", "approve", "Approve"),
         Binding("x", "cancel", "Cancel"),
         Binding("o", "reopen", "Reopen"),
+        Binding("D", "delete", "Delete"),
         Binding("d", "dispatch", "Dispatch"),
         Binding("p", "pause", "Pause/resume"),
         Binding("t", "toggle_all", "All/recent"),
@@ -668,6 +669,25 @@ class BoardApp(App):
             ok = reopen(self.conn, self.selected)
             self.say(f"reopened {self.selected}" if ok else f"{self.selected} is not blocked, done or cancelled")
             self.refresh_board()
+
+    def action_delete(self):
+        if not self.selected:
+            return
+        task_id = self.selected
+        gone, keep = plan_delete(self.conn, [task_id])
+        if not gone:
+            self.say(f"{task_id} stays: {keep[task_id]}")
+            return
+
+        def finish(answer):
+            if (answer or "").lower() != "yes":
+                self.say(f"{task_id} not deleted")
+                return
+            gone, keep = delete(self.conn, [task_id])
+            self.say(f"deleted {task_id}" if gone else f"{task_id} stays: {keep[task_id]}")
+            self.selected = None
+            self.refresh_board()
+        self.push_screen(AskScreen(f"Delete {task_id} for good, with its events and run logs? Type yes"), finish)
 
     def action_dispatch(self):
         if self.dispatching:
