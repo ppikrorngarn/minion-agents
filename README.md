@@ -82,6 +82,7 @@ terminal narrower than 110 columns the detail pane moves under the list.
 | y | Approve the selected task if it was added held, so an agent may take it |
 | x | Cancel the selected task if nobody is running it; o reopens it |
 | o | Reopen the selected task |
+| D (Shift+d) | Delete the selected task for good, with its events and run logs, after you type `yes`; a running task is left alone |
 | d | Start a dispatcher pass in the background (asks for `--jobs`); output goes to the dispatch log |
 | p | Pause an agent for some minutes, or resume it (a form with Pause and Resume buttons); a minutes value that is not a number above 0 is refused with a toast |
 | t | Switch between open tasks plus the last hour, and every task |
@@ -186,6 +187,16 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   first time a board made before this command is opened, its tasks table is
   rebuilt to allow the new status, and a copy named `board.db.before-cancel`
   is left next to it.
+- **Delete.** `nextrunner delete <id> [<id> ...]` removes tasks for good: the
+  task, its events and its `runs/<id>` traces. There is no undo; use `cancel`
+  to take a task off the board and keep its history. `--finished` takes every
+  done and cancelled task, `--all` every task, and `--before DATE` (with either)
+  only those last changed before that date. It lists the tasks and asks
+  before deleting; `--yes` skips the question, and is needed when there is no
+  terminal to ask in. `--dry-run` only lists them. A task someone is running is
+  kept, and so is a task that a kept task `--follow`s, since a follow-up shows
+  its earlier task's result; name both to delete both. Each kept task is named
+  with the reason. An agent inside a dispatched run may not delete.
 - **Held for approval.** `nextrunner add --hold` makes a task that nobody may
   take, not the dispatcher, not `next`, not `claim`, until a person runs
   `nextrunner ok <id>` (or presses `y` on it in `nextrunner ui`). Use it when an agent
@@ -272,7 +283,8 @@ holding everything the agent printed on both streams, with the command and
 folder it was started with. Traces live in `runs/<task id>/<attempt>-<agent>.log`
 next to the board (`nextrunner where` shows the folder). `nextrunner show <id>` prints
 the event; open the file when a reply looks thin or a run failed for no
-clear reason. Nothing deletes them; remove the `runs` folder when you like.
+clear reason. `nextrunner delete` removes a task's traces with the task; otherwise
+nothing deletes them, and you can remove the `runs` folder when you like.
 
 Usage figures come from an optional `usage` key on the agent: an object of
 label to regular expression, each with one group, matched against the
