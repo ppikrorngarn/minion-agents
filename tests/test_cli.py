@@ -646,7 +646,7 @@ class DeleteCliTest(Base):
         real = cli.claim_next
 
         def claim_then_delete(conn, agent, ttl):
-            got = real(conn, agent, 0)  # an expired claim may be deleted, as with cancel
+            got = real(conn, agent, -1)  # already expired on any clock (Windows ticks in ~15 ms), so delete may take it
             board.delete(conn, [t])
             return got
 
