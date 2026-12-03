@@ -7,7 +7,7 @@ from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from .agents import outside_roots
-from .board import attempt_number, claim, done, last_session, release
+from .board import attempt_number, claim, done, last_session, release, remove_run_logs
 from .config import load_config
 from .db import BLOCKED, CLAIMABLE, COMMIT, DONE, FAILED, HOOK, LIMITED, RUN, SESSION, board_dir, get, log, now, tx
 from .limits import COOLDOWN_MIN, LIMIT_HIT, TRANSIENT, TRANSIENT_HITS, TRANSIENT_MIN, classify, limit_reason
@@ -63,7 +63,10 @@ class Pass:
     def fire(self, kind, task_id, agent, text):
         if kind not in self.hooks:
             return
-        problem = run_hook(self.hooks[kind], get(self.conn, task_id), agent, kind, text)
+        task = get(self.conn, task_id)
+        if task is None:
+            return  # deleted since the run started: nothing to tell a hook about
+        problem = run_hook(self.hooks[kind], task, agent, kind, text)
         if problem:
             with tx(self.conn):
                 log(self.conn, task_id, "dispatcher", HOOK, problem)
@@ -124,10 +127,16 @@ class Pass:
             ok, text, session, line = False, f"dispatcher error: {err}", None, ""
         try:
             with tx(self.conn):
-                if line:
+                gone = get(self.conn, task_id) is None  # deleted while it ran, once its claim expired
+                if not gone and line:  # write nothing that would outlive a deleted task
                     log(self.conn, task_id, agent, RUN, line)
-                if session and session != last_session(self.conn, task_id, agent)[1]:
+                if not gone and session and session != last_session(self.conn, task_id, agent)[1]:
                     log(self.conn, task_id, agent, SESSION, session)
+            if gone:
+                problem = remove_run_logs(self.board, task_id)  # the run wrote its trace after the delete
+                self.say(f"{task_id} was deleted while {agent} ran it; the result is dropped"
+                         + (f" ({problem})" if problem else ""))
+                return None
             if ok:
                 if done(self.conn, task_id, agent, text, token):
                     self.say(f"{task_id} done by {agent}")
@@ -204,6 +213,10 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
                     if len(p.running) >= max(1, jobs):
                         break
                     task = get(conn, task_id)
+                    if task is None:
+                        p.pending.remove(task_id)  # deleted since the pass listed it
+                        say(f"{task_id} was deleted; skipped")
+                        continue
                     if task["assignee"] and task["assignee"] not in agents:
                         p.pending.remove(task_id)  # no starter for this name: someone pulls the task by hand
                         continue
