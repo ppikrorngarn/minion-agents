@@ -294,6 +294,19 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(board.get(self.conn, self.first)["status"], "running")
             self.assertEqual(len(app.screen_stack), 1)  # no question was asked
 
+    async def test_shift_d_keeps_a_task_another_task_follows(self):
+        later = board.add(self.conn, "later", follows=self.first)
+        app, toasts = self.app(), []
+        app.notify = lambda message, **kw: toasts.append(message)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app.selected = self.first
+            await pilot.press("D")
+            await pilot.pause()
+            self.assertIsNotNone(board.get(self.conn, self.first))
+            self.assertEqual(len(app.screen_stack), 1)  # refused before asking
+            self.assertIn(f"{self.first} stays: {later} follows it", toasts)
+
     async def test_reopen_a_blocked_task(self):
         self.conn.execute("UPDATE tasks SET status = 'blocked' WHERE id = ?", (self.first,))
         app = self.app()
