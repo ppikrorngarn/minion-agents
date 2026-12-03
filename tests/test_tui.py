@@ -307,6 +307,17 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(app.screen_stack), 1)  # refused before asking
             self.assertIn(f"{self.first} stays: {later} follows it", toasts)
 
+    async def test_full_screen_view_survives_a_delete_from_elsewhere(self):
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("enter")  # open the first task full screen
+            await pilot.pause()
+            board.delete(self.conn, [self.first])  # as if `nextrunner delete` ran in another terminal
+            app.screen.refresh_task()
+            await pilot.pause()
+            self.assertIn(f"{self.first} was deleted", text_of(app.screen.query_one("#d-head")))
+
     async def test_reopen_a_blocked_task(self):
         self.conn.execute("UPDATE tasks SET status = 'blocked' WHERE id = ?", (self.first,))
         app = self.app()

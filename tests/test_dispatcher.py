@@ -755,6 +755,22 @@ class DeletedDuringPassTest(Base):
         self.assertIsNone(db.get(self.conn, second))
         self.assertIn(f"{second} was deleted; skipped", lines)
 
+    def test_a_task_deleted_the_moment_it_is_done_does_not_crash_the_pass(self):
+        t = board.add(self.conn, "deleted when done", to="alpha", strict=True)
+        other = board.add(self.conn, "still runs", to="beta", strict=True)
+        lines = []
+
+        def say(line):
+            lines.append(line)
+            if line == f"{t} done by alpha":
+                board.delete(self.conn, [t])
+
+        dispatcher.dispatch(self.conn, agents={"alpha": OK, "beta": OK}, timeout=30, jobs=2, say=say,
+                            hooks={"done": [PY, "-c", "pass"]})
+        self.assertIsNone(db.get(self.conn, t))
+        self.assertEqual(self.kinds(t), [])
+        self.assertEqual(self.status(other), "done")
+
     def test_a_run_whose_task_was_deleted_leaves_nothing_behind(self):
         t = board.add(self.conn, "outlives its claim", to="alpha", strict=True)
         hook_ran = Path(self.tmp.name) / "hook-ran"
