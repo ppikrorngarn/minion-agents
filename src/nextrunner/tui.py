@@ -683,8 +683,10 @@ class BoardApp(App):
             if (answer or "").lower() != "yes":
                 self.say(f"{task_id} not deleted")
                 return
-            gone, keep = delete(self.conn, [task_id])
-            self.say(f"deleted {task_id}" if gone else f"{task_id} stays: {keep[task_id]}")
+            problems = []
+            gone, keep = delete(self.conn, [task_id], warn=problems.append)
+            self.say((f"deleted {task_id}" + "".join(f"; {p}" for p in problems)) if gone
+                     else f"{task_id} stays: {keep[task_id]}")
             self.selected = None
             self.refresh_board()
         self.push_screen(AskScreen(f"Delete {task_id} for good, with its events and run logs? Type yes"), finish)

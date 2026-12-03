@@ -375,12 +375,17 @@ def cmd_delete(a, conn):
         return
     if not a.yes:
         need(sys.stdin.isatty(), "no terminal to ask in; add --yes to delete without asking")
-        answer = input(f"Delete these {len(gone)} {noun} for good, with their events and run logs? [y/N] ")
+        try:
+            answer = input(f"Delete these {len(gone)} {noun} for good, with their events and run logs? [y/N] ")
+        except EOFError:
+            answer = ""  # input closed before an answer: that is a no
         if answer.strip().lower() not in ("y", "yes"):
             sys.exit("nothing deleted")
-    gone, keep = delete(conn, gone)
+    gone, keep = delete(conn, gone, warn=lambda problem: print(f"warning: {problem}", file=sys.stderr))
     for task_id, why in keep.items():
         print(f"kept {task_id}: {why}", file=sys.stderr)  # claimed while we asked
+    if not gone:
+        sys.exit("refused: nothing deleted; every task was taken while you were asked")
     print(f"deleted {len(gone)} {'task' if len(gone) == 1 else 'tasks'}")
 
 

@@ -583,6 +583,41 @@ class DeleteCliTest(Base):
         self.assertIn("for good", out)
         self.assertEqual(self.count(), 0)
 
+    def test_closed_input_is_a_no(self):
+        t = board.add(self.conn, "x")
+        self.assertIn("nothing deleted", self.refused("delete", t, stdin=Terminal("")))
+        self.assertEqual(self.count(), 1)
+
+    def test_tasks_taken_while_asked_are_kept_and_refused(self):
+        t = board.add(self.conn, "taken while asked")
+        conn = self.conn
+
+        class Claims(Terminal):
+            def readline(self, *args):
+                board.claim(conn, t, "alpha", ttl=600)  # an agent takes it before the person answers
+                return "y\n"
+
+        message = self.refused("delete", t, stdin=Claims())
+        self.assertIn("every task was taken while you were asked", message)
+        self.assertEqual(self.status(t), "running")
+
+    def test_known_and_unknown_ids_together_delete_the_known_ones(self):
+        t = board.add(self.conn, "known")
+        out = self.cli("delete", t, "t_nope", "--yes")
+        self.assertIn("kept t_nope: no such task", out)
+        self.assertIn("deleted 1 task", out)
+        self.assertEqual(self.count(), 0)
+
+    def test_dry_run_with_finished_lists_and_keeps(self):
+        done = self.finish("done")
+        running = board.add(self.conn, "running")
+        board.claim(self.conn, running, "alpha", ttl=600)
+        out = self.cli("delete", "--all", "--dry-run")
+        self.assertIn(done, out)
+        self.assertIn(f"kept {running}: running (alpha)", out)
+        self.assertIn("would delete 1 task", out)
+        self.assertEqual(self.count(), 2)
+
     def test_refuses_without_a_terminal_or_yes(self):
         t = board.add(self.conn, "x")
         self.assertIn("add --yes", self.refused("delete", t))
