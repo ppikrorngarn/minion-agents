@@ -1,4 +1,4 @@
-"""The board itself: tasks, claims, tokens, cancel, hold, IDs and schema upgrades."""
+"""The board itself: tasks, claims, tokens, cancel, delete, hold, IDs and schema upgrades."""
 import contextlib
 import io
 import multiprocessing
@@ -304,6 +304,62 @@ def opener(db_path, barrier, results):
     conn = db.connect(db_path)
     results.put(conn.execute("PRAGMA user_version").fetchone()[0])
     conn.close()
+
+
+class DeleteTest(Base):
+    """nextrunner delete removes tasks for good: the row, its events and its run logs."""
+
+    def runs(self, task_id):
+        folder = Path(self.tmp.name) / "runs" / task_id
+        folder.mkdir(parents=True)
+        (folder / "1-alpha.log").write_text("trace")
+        return folder
+
+    def test_delete_removes_the_task_its_events_and_its_run_logs(self):
+        gone, kept = board.add(self.conn, "gone"), board.add(self.conn, "kept")
+        board.note(self.conn, gone, "alpha", "a checkpoint")
+        logs, other_logs = self.runs(gone), self.runs(kept)
+        self.assertEqual(board.delete(self.conn, [gone]), ([gone], {}))
+        self.assertIsNone(db.get(self.conn, gone))
+        self.assertEqual(self.kinds(gone), [])
+        self.assertFalse(logs.exists())
+        self.assertEqual(self.status(kept), "ready")
+        self.assertTrue(other_logs.exists())
+
+    def test_a_running_task_stays_and_one_whose_run_died_may_go(self):
+        running = board.add(self.conn, "running")
+        board.claim(self.conn, running, "alpha", ttl=600)
+        died = board.add(self.conn, "died")
+        board.claim(self.conn, died, "alpha", ttl=0.01)
+        time.sleep(0.05)
+        gone, keep = board.delete(self.conn, [running, died, "t_nope"])
+        self.assertEqual(gone, [died])
+        self.assertEqual(keep, {running: "running (alpha)", "t_nope": "no such task"})
+        self.assertEqual(self.status(running), "running")
+
+    def test_a_task_a_kept_task_follows_stays_unless_both_go(self):
+        first = board.add(self.conn, "first", to="alpha")
+        second = board.add(self.conn, "second", follows=first)
+        third = board.add(self.conn, "third", follows=second)
+        self.assertEqual(board.plan_delete(self.conn, [first]), ([], {first: f"{second} follows it"}))
+        # first and second, but not third: second stays for third, and so first stays for second
+        gone, keep = board.plan_delete(self.conn, [first, second])
+        self.assertEqual(gone, [])
+        self.assertEqual(set(keep), {first, second})
+        self.assertEqual(board.delete(self.conn, [third, first, second])[0], [third, first, second])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
+
+    def test_pick_finished_all_and_before(self):
+        ready = board.add(self.conn, "ready")
+        done = board.add(self.conn, "done")
+        board.claim(self.conn, done, "alpha"); board.done(self.conn, done, "alpha", "ok")
+        cancelled = board.add(self.conn, "cancelled")
+        board.cancel(self.conn, cancelled)
+        self.conn.execute("UPDATE tasks SET updated_at = updated_at - 86400 WHERE id = ?", (done,))
+        self.assertEqual(board.pick_for_delete(self.conn), [done, cancelled])
+        self.assertEqual(board.pick_for_delete(self.conn, everything=True), [ready, done, cancelled])
+        self.assertEqual(board.pick_for_delete(self.conn, before=time.time() - 3600), [done])
+
 
 
 class MigrationTest(Base):
