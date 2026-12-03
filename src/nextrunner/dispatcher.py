@@ -140,11 +140,12 @@ class Pass:
             if ok:
                 if done(self.conn, task_id, agent, text, token):
                     self.say(f"{task_id} done by {agent}")
-                    task = get(self.conn, task_id)
-                    if task["commit_changes"]:
+                    task = get(self.conn, task_id)  # None if it was deleted the moment it was done
+                    if task is not None and task["commit_changes"]:
                         outcome = commit_changes(task, agent, before, text)
                         with tx(self.conn):
-                            log(self.conn, task_id, "dispatcher", COMMIT, outcome)
+                            if get(self.conn, task_id) is not None:  # deleted while git ran: no event to outlive it
+                                log(self.conn, task_id, "dispatcher", COMMIT, outcome)
                         self.say(f"{task_id} commit: {outcome}")
                     self.fire(DONE, task_id, agent, text)
                 else:

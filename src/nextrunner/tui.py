@@ -251,6 +251,9 @@ class TaskDetail(VerticalScroll):
         """Fill the pane. full=True shows the brief and the result both, and every event."""
         self._wanted = (conn, task_id, full)
         task = get(conn, task_id)
+        if task is None:  # deleted elsewhere while it was on screen
+            self.show_message(f"{task_id} was deleted")
+            return
         self.query_one("#d-head").update(Text(task["title"]))
         level = level_of(task)
         parts = [task["id"], f"for {task['assignee'] or 'anyone'}{' (strict)' if task['strict'] else ''}",
