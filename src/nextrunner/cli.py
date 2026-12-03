@@ -279,12 +279,15 @@ def cmd_add(a, conn):
         if not a.hold:
             a.hold = True
             print(f"held: an edit task added from inside task {a.run} waits for `nextrunner ok`", file=sys.stderr)
-    if len(a.to) > 1:
-        ids = fan_out(conn, a.title, a.body, a.to, cwd=folder, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold)
-        print("\n".join(ids))
-    else:
-        print(add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, folder, a.by, a.edit, a.commit,
-                  a.follow, a.hold))
+    try:
+        if len(a.to) > 1:
+            ids = fan_out(conn, a.title, a.body, a.to, cwd=folder, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold)
+            print("\n".join(ids))
+        else:
+            print(add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, folder, a.by, a.edit, a.commit,
+                      a.follow, a.hold))
+    except ValueError as err:  # the task it follows was deleted since the check above
+        sys.exit(f"refused: {err}")
 
 
 def cmd_list(a, conn):
@@ -326,13 +329,14 @@ def cmd_claim(a, conn):
 def cmd_next(a, conn):
     got = claim_next(conn, a.agent, a.ttl)
     need(got, f"no free task for {a.agent}")
-    print(render_task(conn, get(conn, got[0])))
+    task = get(conn, got[0])
+    need(task, f"{got[0]} was deleted right after you claimed it; run next again")
+    print(render_task(conn, task))
     print(f"\ntoken: {got[1]}")
 
 
 def cmd_note(a, conn):
-    need(get(conn, a.id), f"no task {a.id}")
-    note(conn, a.id, a.agent, a.text)
+    need(note(conn, a.id, a.agent, a.text), f"no task {a.id}")
 
 
 def cmd_beat(a, conn):
