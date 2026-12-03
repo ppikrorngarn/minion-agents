@@ -598,7 +598,7 @@ class DeleteCliTest(Base):
                 return "y\n"
 
         message = self.refused("delete", t, stdin=Claims())
-        self.assertIn("every task was taken while you were asked", message)
+        self.assertIn("every task was claimed or removed in the meantime", message)
         self.assertEqual(self.status(t), "running")
 
     def test_known_and_unknown_ids_together_delete_the_known_ones(self):
@@ -617,6 +617,29 @@ class DeleteCliTest(Base):
         self.assertIn(f"kept {running}: running (alpha)", out)
         self.assertIn("would delete 1 task", out)
         self.assertEqual(self.count(), 2)
+
+    def test_some_tasks_taken_while_asked_are_kept_and_the_rest_go(self):
+        taken, free = board.add(self.conn, "taken"), board.add(self.conn, "free")
+        conn = self.conn
+
+        class Claims(Terminal):
+            def readline(self, *args):
+                board.claim(conn, taken, "alpha", ttl=600)
+                return "y\n"
+
+        out = self.cli("delete", taken, free, stdin=Claims())
+        self.assertIn(f"kept {taken}: running (alpha)", out)
+        self.assertIn("deleted 1 task", out)
+        self.assertIsNone(db.get(self.conn, free))
+        self.assertEqual(self.status(taken), "running")
+
+    def test_before_works_with_all_too(self):
+        old, new = board.add(self.conn, "old"), board.add(self.conn, "new")
+        self.conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?",
+                          (time.mktime(time.strptime("2026-01-05", "%Y-%m-%d")), old))
+        self.cli("delete", "--all", "--before", "2026-02-01", "--yes")
+        self.assertIsNone(db.get(self.conn, old))
+        self.assertIsNotNone(db.get(self.conn, new))
 
     def test_refuses_without_a_terminal_or_yes(self):
         t = board.add(self.conn, "x")
