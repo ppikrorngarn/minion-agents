@@ -126,8 +126,9 @@ def claim_next(conn, agent, ttl=900):
 
 
 def note(conn, task_id, agent, text):
+    """Leave a note on a task. Returns False when there is no such task."""
     with tx(conn):
-        log(conn, task_id, agent, NOTE, text)
+        return log(conn, task_id, agent, NOTE, text)
 
 
 def _owned(conn, task_id, agent, sets, params, kind, text, token=None):

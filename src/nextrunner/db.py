@@ -199,10 +199,15 @@ def tx(conn):
 
 
 def log(conn, task_id, agent, kind, text=""):
-    conn.execute(
-        "INSERT INTO events (task_id, at, agent, kind, text) VALUES (?, ?, ?, ?, ?)",
-        (task_id, now(), agent, kind, text),
-    )
+    """Add one event to a task. Returns False, writing nothing, when the task is gone (deleted meanwhile).
+
+    The check is in the same statement as the insert, so no event can outlive its task.
+    """
+    return conn.execute(
+        "INSERT INTO events (task_id, at, agent, kind, text) SELECT ?, ?, ?, ?, ? "
+        "WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?)",
+        (task_id, now(), agent, kind, text, task_id),
+    ).rowcount == 1
 
 
 def board_dir(conn):

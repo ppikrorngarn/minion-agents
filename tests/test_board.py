@@ -368,6 +368,28 @@ class DeleteTest(Base):
         self.assertIn(f"run logs of {t} not removed", warnings[0])
         self.assertIsNone(board.remove_run_logs(Path(self.tmp.name), "t_never_ran"))  # no folder is fine
 
+    def test_no_event_is_written_for_a_task_that_is_gone(self):
+        t = board.add(self.conn, "gone")
+        board.delete(self.conn, [t])
+        with db.tx(self.conn):
+            self.assertFalse(db.log(self.conn, t, "alpha", "note", "too late"))
+        self.assertFalse(board.note(self.conn, t, "alpha", "too late"))
+        self.assertEqual(self.kinds(t), [])
+
+    def test_the_ui_form_cancels_a_follow_up_whose_earlier_task_vanished(self):
+        earlier = board.add(self.conn, "earlier")
+        real = forms.check_new_task
+
+        def check_then_delete(conn, *args):
+            folder = real(conn, *args)
+            board.delete(conn, [earlier])
+            return folder
+
+        with mock.patch.object(forms, "check_new_task", check_then_delete):
+            task_id, message = forms.add_from_answers(self.conn, {"title": "follow-up"}, follows=earlier)
+        self.assertIsNone(task_id)
+        self.assertEqual(message, f"cancelled: no task {earlier}")
+
     def test_pick_finished_all_and_before(self):
         ready = board.add(self.conn, "ready")
         done = board.add(self.conn, "done")
