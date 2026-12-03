@@ -641,6 +641,31 @@ class DeleteCliTest(Base):
         self.assertIsNone(db.get(self.conn, old))
         self.assertIsNotNone(db.get(self.conn, new))
 
+    def test_next_on_a_task_deleted_right_after_the_claim_is_refused(self):
+        t = board.add(self.conn, "claimed then deleted")
+        real = cli.claim_next
+
+        def claim_then_delete(conn, agent, ttl):
+            got = real(conn, agent, 0)  # an expired claim may be deleted, as with cancel
+            board.delete(conn, [t])
+            return got
+
+        with mock.patch.object(cli, "claim_next", claim_then_delete):
+            self.assertIn("was deleted right after you claimed it", self.refused("next", "--as", "alpha"))
+
+    def test_add_follow_is_refused_when_the_earlier_task_vanishes_meanwhile(self):
+        earlier = board.add(self.conn, "earlier")
+        real = cli.check_new_task
+
+        def check_then_delete(conn, *args):
+            folder = real(conn, *args)
+            board.delete(conn, [earlier])  # deleted in another terminal between the check and the insert
+            return folder
+
+        with mock.patch.object(cli, "check_new_task", check_then_delete):
+            self.assertIn(f"no task {earlier}", self.refused("add", "follow-up", "--follow", earlier))
+        self.assertEqual(self.count(), 0)
+
     def test_refuses_without_a_terminal_or_yes(self):
         t = board.add(self.conn, "x")
         self.assertIn("add --yes", self.refused("delete", t))

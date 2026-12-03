@@ -28,6 +28,9 @@ def add_from_answers(conn, answers, follows=None):
     if cwd and not os.path.isdir(cwd):
         return None, f"cancelled: no folder {cwd}"
     hold = bool(answers.get("hold"))
-    task_id = add(conn, title, answers.get("body", "").strip(), to, strict, cwd, ME,
-                  edit=level in ("e", "c"), commit=level == "c", follows=follows, hold=hold)
+    try:
+        task_id = add(conn, title, answers.get("body", "").strip(), to, strict, cwd, ME,
+                      edit=level in ("e", "c"), commit=level == "c", follows=follows, hold=hold)
+    except ValueError as err:  # the task it follows was deleted since the check above
+        return None, f"cancelled: {err}"
     return task_id, f"added {task_id}"

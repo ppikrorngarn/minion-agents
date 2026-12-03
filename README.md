@@ -201,7 +201,9 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   dispatcher pass that had listed a deleted task skips it, and a run that
   outlives its claim and finishes after its task was deleted is dropped. If a
   run-log folder cannot be removed, the task is still deleted and a warning
-  names the folder. An agent inside a dispatched run may not delete.
+  names the folder. One case leaves a folder behind: a dispatcher stopped
+  (Ctrl+C) while running a task that was deleted meanwhile; remove that
+  `runs/<id>` folder by hand. An agent inside a dispatched run may not delete.
 - **Held for approval.** `nextrunner add --hold` makes a task that nobody may
   take, not the dispatcher, not `next`, not `claim`, until a person runs
   `nextrunner ok <id>` (or presses `y` on it in `nextrunner ui`). Use it when an agent
