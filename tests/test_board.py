@@ -337,7 +337,7 @@ class DeleteTest(Base):
         self.assertEqual(keep, {running: "running (alpha)", "t_nope": "no such task"})
         self.assertEqual(self.status(running), "running")
 
-    def test_a_task_a_kept_task_follows_stays_unless_both_go(self):
+    def test_a_followed_task_stays_unless_the_whole_chain_goes(self):
         first = board.add(self.conn, "first", to="alpha")
         second = board.add(self.conn, "second", follows=first)
         third = board.add(self.conn, "third", follows=second)
@@ -348,6 +348,25 @@ class DeleteTest(Base):
         self.assertEqual(set(keep), {first, second})
         self.assertEqual(board.delete(self.conn, [third, first, second])[0], [third, first, second])
         self.assertEqual(self.conn.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
+
+    def test_the_plan_is_made_again_when_it_deletes(self):
+        t = board.add(self.conn, "claimed while you were asked")
+        self.assertEqual(board.plan_delete(self.conn, [t]), ([t], {}))
+        board.claim(self.conn, t, "alpha", ttl=600)
+        self.assertEqual(board.delete(self.conn, [t]), ([], {t: "running (alpha)"}))
+        self.assertEqual(self.status(t), "running")
+
+    def test_run_logs_that_cannot_be_removed_are_reported(self):
+        t = board.add(self.conn, "odd logs")
+        runs = Path(self.tmp.name) / "runs"
+        runs.mkdir()
+        (runs / t).write_text("a file where the folder should be")
+        warnings = []
+        self.assertEqual(board.delete(self.conn, [t], warn=warnings.append), ([t], {}))
+        self.assertIsNone(db.get(self.conn, t))  # the task goes either way
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(f"run logs of {t} not removed", warnings[0])
+        self.assertIsNone(board.remove_run_logs(Path(self.tmp.name), "t_never_ran"))  # no folder is fine
 
     def test_pick_finished_all_and_before(self):
         ready = board.add(self.conn, "ready")

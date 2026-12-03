@@ -253,7 +253,7 @@ def plan_delete(conn, task_ids):
 
     A task someone is running stays (one whose claim ran out may go, as with cancel).
     So does a task that a kept task follows, because a follow-up shows its earlier
-    task's result; deleting both in one call is fine.
+    task's result: to delete a follow chain, name every task in it.
     """
     t, keep, wanted = now(), {}, {}
     for task_id in dict.fromkeys(task_ids):
@@ -278,21 +278,40 @@ def plan_delete(conn, task_ids):
     return list(wanted), keep
 
 
-def delete(conn, task_ids):
+def remove_run_logs(board, task_id):
+    """Remove `runs/<task_id>` next to the board. Returns None, or why it could not be removed.
+
+    A folder that is not there is fine. Anything else (permissions, a file in
+    its place) is reported, so nobody is told the logs are gone when they are not.
+    """
+    if not task_id or task_id in (".", "..") or "/" in task_id or os.sep in task_id:
+        return f"{task_id!r} is not a plain task ID; its run logs were left alone"
+    try:
+        shutil.rmtree(board / "runs" / task_id)
+    except FileNotFoundError:
+        pass
+    except OSError as err:
+        return f"run logs of {task_id} not removed: {err}"
+    return None
+
+
+def delete(conn, task_ids, warn=None):
     """Remove tasks for good: the task, its events and its run logs. Returns (deleted IDs, {ID: why it stays}).
 
     The plan is made again inside the transaction, so a task claimed since the
-    caller looked is kept. There is no undo.
+    caller looked is kept. `warn(text)` hears about run logs that could not be
+    removed; the tasks are deleted either way. There is no undo.
     """
     with tx(conn):
         gone, keep = plan_delete(conn, task_ids)
         for task_id in gone:
             conn.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
             conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
-    runs = board_dir(conn) / "runs"
+    board = board_dir(conn)
     for task_id in gone:
-        if task_id and task_id not in (".", "..") and "/" not in task_id and os.sep not in task_id:
-            shutil.rmtree(runs / task_id, ignore_errors=True)  # a missing or half-removed folder is no reason to fail
+        problem = remove_run_logs(board, task_id)
+        if problem and warn:
+            warn(problem)
     return gone, keep
 
 
