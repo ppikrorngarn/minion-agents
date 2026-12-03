@@ -195,8 +195,13 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   before deleting; `--yes` skips the question, and is needed when there is no
   terminal to ask in. `--dry-run` only lists them. A task someone is running is
   kept, and so is a task that a kept task `--follow`s, since a follow-up shows
-  its earlier task's result; name both to delete both. Each kept task is named
-  with the reason. An agent inside a dispatched run may not delete.
+  its earlier task's result; to delete a follow chain, name every task in it.
+  Each kept task is named with the reason. Tasks of a fan-out group are not
+  kept together: delete one and `compare` shows the others without it. A
+  dispatcher pass that had listed a deleted task skips it, and a run that
+  outlives its claim and finishes after its task was deleted is dropped. If a
+  run-log folder cannot be removed, the task is still deleted and a warning
+  names the folder. An agent inside a dispatched run may not delete.
 - **Held for approval.** `nextrunner add --hold` makes a task that nobody may
   take, not the dispatcher, not `next`, not `claim`, until a person runs
   `nextrunner ok <id>` (or presses `y` on it in `nextrunner ui`). Use it when an agent
