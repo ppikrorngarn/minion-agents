@@ -1,4 +1,4 @@
-"""The dispatcher: routing, rests, failover, jobs, parallel runs, hooks, timeouts and roots."""
+"""The dispatcher: routing, rests, failover, jobs, parallel runs, hooks, timeouts, roots and deleted tasks."""
 import contextlib
 import io
 import json
@@ -734,6 +734,45 @@ class ParallelTest(Base):
         ids = [board.add(self.conn, f"task {i}", to="alpha", strict=True) for i in range(2)]
         self.run_jobs({"alpha": {"cmd": crowd(2, 1), "parallel": 5}}, jobs=1)
         self.assertEqual({db.get(self.conn, t)["result"] for t in ids}, {"peak 1"})
+
+
+
+class DeletedDuringPassTest(Base):
+    """A task deleted while a pass is under way is skipped or dropped, and the pass carries on."""
+
+    def test_a_listed_task_deleted_before_its_turn_is_skipped(self):
+        first = board.add(self.conn, "first", to="alpha", strict=True)
+        second = board.add(self.conn, "second", to="alpha", strict=True)
+        lines = []
+
+        def say(line):
+            lines.append(line)
+            if line == f"{first} -> alpha":  # second is still on the pass's list, waiting for alpha
+                board.delete(self.conn, [second])
+
+        dispatcher.dispatch(self.conn, agents={"alpha": OK}, timeout=30, jobs=1, say=say)
+        self.assertEqual(self.status(first), "done")
+        self.assertIsNone(db.get(self.conn, second))
+        self.assertIn(f"{second} was deleted; skipped", lines)
+
+    def test_a_run_whose_task_was_deleted_leaves_nothing_behind(self):
+        t = board.add(self.conn, "outlives its claim", to="alpha", strict=True)
+        hook_ran = Path(self.tmp.name) / "hook-ran"
+        lines = []
+
+        def say(line):
+            lines.append(line)
+            if line == f"{t} -> alpha":  # as if the claim expired and the task was deleted mid-run
+                with db.tx(self.conn):
+                    self.conn.execute("DELETE FROM events WHERE task_id = ?", (t,))
+                    self.conn.execute("DELETE FROM tasks WHERE id = ?", (t,))
+
+        hook = [PY, "-c", f"open({str(hook_ran)!r}, 'w')"]
+        dispatcher.dispatch(self.conn, agents={"alpha": BROKEN}, timeout=30, say=say, hooks={"failed": hook})
+        self.assertIn(f"{t} was deleted while alpha ran it; the result is dropped", lines)
+        self.assertEqual(self.kinds(t), [])                        # no orphan run event
+        self.assertFalse(hook_ran.exists())                        # no hook for a task that is gone
+        self.assertFalse((Path(self.tmp.name) / "runs" / t).exists())  # the trace written after the delete went too
 
 
 if __name__ == "__main__":
