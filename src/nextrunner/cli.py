@@ -359,6 +359,8 @@ def cmd_cancel(a, conn):
 def cmd_delete(a, conn):
     ids = a.ids or pick_for_delete(conn, everything=a.all, before=a.before)
     gone, keep = plan_delete(conn, ids)
+    rows = [row for row in (get(conn, task_id) for task_id in gone) if row is not None]  # one may vanish meanwhile
+    gone = [row["id"] for row in rows]
     for task_id, why in keep.items():
         print(f"kept {task_id}: {why}", file=sys.stderr)
     if not gone:
@@ -366,9 +368,8 @@ def cmd_delete(a, conn):
         if a.ids:
             sys.exit(1)  # named tasks that all stay are a refusal; an empty --finished or --all is not
         return
-    for task_id in gone:
-        task = get(conn, task_id)
-        print(f"{task_id}  {shown_status(task):<9} {task['title']}")
+    for task in rows:
+        print(f"{task['id']}  {shown_status(task):<9} {task['title']}")
     noun = "task" if len(gone) == 1 else "tasks"
     if a.dry_run:
         print(f"would delete {len(gone)} {noun}")
@@ -385,7 +386,7 @@ def cmd_delete(a, conn):
     for task_id, why in keep.items():
         print(f"kept {task_id}: {why}", file=sys.stderr)  # claimed while we asked
     if not gone:
-        sys.exit("refused: nothing deleted; every task was taken while you were asked")
+        sys.exit("refused: nothing deleted; every task was claimed or removed in the meantime")
     print(f"deleted {len(gone)} {'task' if len(gone) == 1 else 'tasks'}")
 
 
