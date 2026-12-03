@@ -1,4 +1,4 @@
-"""The command line: add and its checks, list, show, compare, the person's-call guard, agents, down and up."""
+"""The command line: add and its checks, list, show, compare, delete, the person's-call guard, agents, down and up."""
 import contextlib
 import io
 import json
@@ -504,6 +504,112 @@ class CliCommandsTest(Base):
         self.assertEqual([e["kind"] for e in row["events"]], ["created", "note"])
         self.assertIn("no task", self.refused("show", "t_nope"))
 
+
+
+class Terminal(io.StringIO):
+    """Standard input that says it is a terminal, with the answers a person would type."""
+
+    def isatty(self):
+        return True
+
+
+class DeleteCliTest(Base):
+    """nextrunner delete: which tasks, the question before it acts, and what it refuses."""
+
+    def cli(self, *args, stdin=None):
+        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        with env, contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err, \
+                mock.patch("sys.stdin", stdin or io.StringIO()):
+            cli.main(list(args))
+        return out.getvalue() + err.getvalue()
+
+    def refused(self, *args, stdin=None):
+        with self.assertRaises(SystemExit) as stop:
+            self.cli(*args, stdin=stdin)
+        return str(stop.exception)
+
+    def count(self):
+        return self.conn.execute("SELECT count(*) FROM tasks").fetchone()[0]
+
+    def finish(self, title):
+        t = board.add(self.conn, title)
+        board.claim(self.conn, t, "alpha"); board.done(self.conn, t, "alpha", "ok")
+        return t
+
+    def test_named_tasks_with_yes(self):
+        a, b, c = board.add(self.conn, "a"), board.add(self.conn, "b"), board.add(self.conn, "c")
+        out = self.cli("delete", a, b, "--yes")
+        self.assertIn("deleted 2 tasks", out)
+        self.assertEqual([r["id"] for r in self.conn.execute("SELECT id FROM tasks")], [c])
+
+    def test_finished_takes_done_and_cancelled_only(self):
+        self.finish("done")
+        open_ = board.add(self.conn, "open")
+        cancelled = board.add(self.conn, "cancelled")
+        board.cancel(self.conn, cancelled)
+        self.cli("delete", "--finished", "--yes")
+        self.assertEqual([r["id"] for r in self.conn.execute("SELECT id FROM tasks")], [open_])
+        self.assertIn("nothing to delete", self.cli("delete", "--finished", "--yes"))  # none left is no error
+
+    def test_all_keeps_a_running_task_and_says_why(self):
+        board.add(self.conn, "ready")
+        running = board.add(self.conn, "running")
+        board.claim(self.conn, running, "alpha", ttl=600)
+        out = self.cli("delete", "--all", "--yes")
+        self.assertIn(f"kept {running}: running (alpha)", out)
+        self.assertIn("deleted 1 task", out)
+        self.assertEqual(self.count(), 1)
+
+    def test_before_limits_to_older_tasks(self):
+        old, new = self.finish("old"), self.finish("new")
+        self.conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?",
+                          (time.mktime(time.strptime("2026-01-05", "%Y-%m-%d")), old))
+        self.cli("delete", "--finished", "--before", "2026-02-01", "--yes")
+        self.assertIsNone(db.get(self.conn, old))
+        self.assertIsNotNone(db.get(self.conn, new))
+
+    def test_dry_run_changes_nothing(self):
+        t = board.add(self.conn, "listed only")
+        out = self.cli("delete", t, "--dry-run")
+        self.assertIn("listed only", out)
+        self.assertIn("would delete 1 task", out)
+        self.assertEqual(self.count(), 1)
+
+    def test_asks_first_and_only_yes_deletes(self):
+        t = board.add(self.conn, "asked")
+        self.assertIn("nothing deleted", self.refused("delete", t, stdin=Terminal("n\n")))
+        self.assertEqual(self.count(), 1)
+        out = self.cli("delete", t, stdin=Terminal("y\n"))
+        self.assertIn("for good", out)
+        self.assertEqual(self.count(), 0)
+
+    def test_refuses_without_a_terminal_or_yes(self):
+        t = board.add(self.conn, "x")
+        self.assertIn("add --yes", self.refused("delete", t))
+        self.assertEqual(self.count(), 1)
+
+    def test_bad_combinations_are_refused(self):
+        t = board.add(self.conn, "x")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            for args in ([], [t, "--all"], ["--before", "2026-01-01"], ["--finished", "--before", "soon"]):
+                with self.subTest(args), self.assertRaises(SystemExit):
+                    cli.main(["delete", *args])
+        self.assertIn("give task IDs, or --finished or --all", err.getvalue())
+        self.assertIn("--before goes with --finished or --all", err.getvalue())
+        self.assertIn("is not a date", err.getvalue())
+
+    def test_an_unknown_id_is_named_and_refused(self):
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()) as err, \
+                contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+            cli.main(["delete", "t_nope", "--yes"])
+        self.assertEqual(stop.exception.code, 1)
+        self.assertIn("kept t_nope: no such task", err.getvalue())
+
+    def test_a_dispatched_run_may_not_delete(self):
+        t = board.add(self.conn, "x")
+        with mock.patch.dict(os.environ, {dispatcher.RUN_VAR: t}):
+            self.assertIn("a person's call", self.refused("delete", t, "--yes"))
+        self.assertEqual(self.count(), 1)
 
 if __name__ == "__main__":
     unittest.main()

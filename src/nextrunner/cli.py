@@ -11,8 +11,8 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .board import ME, add, approve, beat, cancel, check_new_task, claim, claim_next, done, fan_out, note, release, \
-    reopen, siblings
+from .board import ME, add, approve, beat, cancel, check_new_task, claim, claim_next, delete, done, fan_out, note, \
+    pick_for_delete, plan_delete, release, reopen, siblings
 from .config import ConfigError, load_config
 from .db import connect, get
 from .dispatcher import RUN_VAR, dispatch
@@ -24,7 +24,7 @@ from .view import for_whom, level_of, list_tasks, parse_when, render_compare, re
     stamp, task_events
 
 PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")  # {LIKE_THIS} in a brief file, filled with --fill
-PERSONS_CALL = ("ok", "reopen", "cancel", "down", "up", "init")  # refused inside a dispatched run
+PERSONS_CALL = ("ok", "reopen", "cancel", "delete", "down", "up", "init")  # refused inside a dispatched run
 PRE_BOARD = ("where", "init", "doctor")  # commands that work without opening the board
 
 DOC = """\
@@ -117,6 +117,16 @@ def build_parser():
     sp = cmd("cancel", "take a task off the board: one that is ready, held, blocked, or whose run died", cmd_cancel, task=True)
     sp.add_argument("--reason", default="")
     sp.add_argument("--by", default=ME)
+    sp = cmd("delete", "remove tasks for good, with their events and run logs (no undo); a running task is kept",
+             cmd_delete)
+    sp.add_argument("ids", nargs="*", metavar="ID", help="the tasks to delete")
+    which = sp.add_mutually_exclusive_group()
+    which.add_argument("--finished", action="store_true", help="every done and cancelled task")
+    which.add_argument("--all", action="store_true", help="every task that is not running")
+    sp.add_argument("--before", metavar="DATE",
+                    help="with --finished or --all: only tasks last changed before DATE (local; a bare date means its start)")
+    sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and stop")
+    sp.add_argument("--yes", action="store_true", help="do not ask; needed when there is no terminal to ask in")
     sp = cmd("ok", "approve a task added with --hold, so an agent may take it", cmd_ok, task=True)
     sp.add_argument("--by", default=ME)
     sp = cmd("agents", "show which agents the dispatcher can start", cmd_agents)
@@ -143,7 +153,7 @@ def build_parser():
     sp.add_argument("--force", action="store_true", help="replace an existing agents.json")
     cmd("doctor", "check agents.json: programs exist, placeholders and reply modes are valid", cmd_doctor)
     cmd("where", "show which files nextrunner is using, and why", cmd_where)
-    sp = cmd("ui", "full-screen board you can act on: add, follow up, approve, cancel, reopen, dispatch, pause", cmd_ui)
+    sp = cmd("ui", "full-screen board you can act on: add, follow up, approve, cancel, reopen, delete, dispatch, pause", cmd_ui)
     sp.add_argument("--stale", type=float, default=15, metavar="MINUTES")
     return p
 
@@ -158,6 +168,15 @@ def check_args(a, p):
         a.to = list(dict.fromkeys(a.to or []))
         if len(a.to) > 1 and a.follow:
             p.error("--follow continues one agent's session, so it takes one --to")
+    if a.cmd == "delete":
+        if a.before and not (a.finished or a.all):
+            p.error("--before goes with --finished or --all")
+        if bool(a.ids) == (a.finished or a.all):
+            p.error("give task IDs, or --finished or --all")
+        try:
+            a.before = parse_when(a.before) if a.before else None
+        except ValueError as err:
+            p.error(str(err))
     if a.cmd == "list":
         try:
             a.since = parse_when(a.since) if a.since else None
@@ -335,6 +354,34 @@ def cmd_reopen(a, conn):
 def cmd_cancel(a, conn):
     need(get(conn, a.id), f"no task {a.id}")
     need(cancel(conn, a.id, a.by, a.reason), f"{a.id} is running, done or already cancelled")
+
+
+def cmd_delete(a, conn):
+    ids = a.ids or pick_for_delete(conn, everything=a.all, before=a.before)
+    gone, keep = plan_delete(conn, ids)
+    for task_id, why in keep.items():
+        print(f"kept {task_id}: {why}", file=sys.stderr)
+    if not gone:
+        print("nothing to delete")
+        if a.ids:
+            sys.exit(1)  # named tasks that all stay are a refusal; an empty --finished or --all is not
+        return
+    for task_id in gone:
+        task = get(conn, task_id)
+        print(f"{task_id}  {shown_status(task):<9} {task['title']}")
+    noun = "task" if len(gone) == 1 else "tasks"
+    if a.dry_run:
+        print(f"would delete {len(gone)} {noun}")
+        return
+    if not a.yes:
+        need(sys.stdin.isatty(), "no terminal to ask in; add --yes to delete without asking")
+        answer = input(f"Delete these {len(gone)} {noun} for good, with their events and run logs? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            sys.exit("nothing deleted")
+    gone, keep = delete(conn, gone)
+    for task_id, why in keep.items():
+        print(f"kept {task_id}: {why}", file=sys.stderr)  # claimed while we asked
+    print(f"deleted {len(gone)} {'task' if len(gone) == 1 else 'tasks'}")
 
 
 def cmd_ok(a, conn):
