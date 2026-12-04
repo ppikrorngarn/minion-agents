@@ -143,7 +143,7 @@ def main(scene_path, out_path):
 
 def fix_paths(home):
     import sqlite3
-    db = sqlite3.connect(os.path.join(home, "Library/Application Support/nextrunner/board.db"), timeout=5)
+    db = sqlite3.connect(os.path.join(home, "Library/Application Support/minion-agents/board.db"), timeout=5)
     for prefix in {home, os.path.realpath(home)}:
         db.execute("UPDATE events SET text = replace(text, ?, '~') WHERE text LIKE ?", (prefix, f"%{prefix}%"))
     db.commit()

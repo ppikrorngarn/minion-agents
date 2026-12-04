@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
-from nextrunner import board, cli, db, forms, view
+from minion_agents import board, cli, db, forms, view
 from tests.support import OK, Base
 
 
@@ -155,7 +155,7 @@ class BoardTest(Base):
 
 
 class CancelTest(Base):
-    """nextrunner cancel takes a task off the board; reopen brings it back."""
+    """minion-agents cancel takes a task off the board; reopen brings it back."""
 
     def test_cancel_from_ready_held_blocked_and_expired(self):
         ready = board.add(self.conn, "ready")
@@ -198,7 +198,7 @@ class CancelTest(Base):
     def test_cancelled_tasks_leave_the_lists_like_done_ones(self):
         gone, kept = board.add(self.conn, "gone"), board.add(self.conn, "kept")
         board.cancel(self.conn, gone)
-        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        env = mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path})
         with env, contextlib.redirect_stdout(io.StringIO()) as out:
             cli.main(["list"])
         self.assertNotIn(gone, out.getvalue()); self.assertIn(kept, out.getvalue())
@@ -307,7 +307,7 @@ def opener(db_path, barrier, results):
 
 
 class DeleteTest(Base):
-    """nextrunner delete removes tasks for good: the row, its events and its run logs."""
+    """minion-agents delete removes tasks for good: the row, its events and its run logs."""
 
     def runs(self, task_id):
         folder = Path(self.tmp.name) / "runs" / task_id
@@ -504,7 +504,7 @@ class HoldTest(Base):
         self.assertEqual((self.status(held), self.status(free)), ("ready", "done"))
 
     def test_cli_add_hold_and_ok(self):
-        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        env = mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path})
         with env, contextlib.redirect_stdout(io.StringIO()) as out:
             cli.main(["add", "say it", "--hold"])
         t = out.getvalue().strip()
@@ -522,7 +522,7 @@ class HoldTest(Base):
         board.add(self.conn, "held one", hold=True)
         screen = view.render_status(self.conn, width=200)
         self.assertIn("1 held", screen)
-        self.assertIn("nextrunner ok <id>", screen)
+        self.assertIn("minion-agents ok <id>", screen)
 
     def test_old_board_gains_the_held_column(self):
         path = Path(self.tmp.name) / "old.db"
@@ -587,7 +587,7 @@ class FinalNewlineTest(unittest.TestCase):
     """Every source file ends with a newline, so diffs stay clean."""
 
     def test_every_source_file_ends_with_a_newline(self):
-        src = Path(__file__).resolve().parents[1] / "src" / "nextrunner"
+        src = Path(__file__).resolve().parents[1] / "src" / "minion_agents"
         files = sorted(src.glob("*.py"))
         self.assertTrue(files)
         for path in files:

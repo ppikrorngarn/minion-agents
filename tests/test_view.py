@@ -5,7 +5,7 @@ import os
 import time
 import unittest
 from unittest import mock
-from nextrunner import board, cli, db, forms, routing, view
+from minion_agents import board, cli, db, forms, routing, view
 from tests.support import Base
 
 
@@ -45,7 +45,7 @@ class WatchTest(Base):
     def test_status_prints_the_board(self):
         board.add(self.conn, "a task")
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), contextlib.redirect_stdout(out):
             cli.main(["status"])
         self.assertIn("1 ready", out.getvalue())
 
@@ -60,7 +60,7 @@ class ColumnsTest(Base):
         rows = [l for l in view.render_status(self.conn, width=200).splitlines() if l.startswith("t_")]
         self.assertEqual(len({row.index("ready") for row in rows}), 1)
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), contextlib.redirect_stdout(out):
             cli.main(["list"])
         self.assertEqual(len({row.index("ready") for row in out.getvalue().splitlines()}), 1)
 
@@ -87,7 +87,7 @@ class ViewHelpersTest(Base):
         free = db.get(self.conn, board.add(self.conn, "for anyone"))
         self.assertEqual((view.holder_of(free), view.for_whom(free)), ("anyone", "anyone"))
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), contextlib.redirect_stdout(out):
             cli.main(["list", "--all"])
         line = next(l for l in out.getvalue().splitlines() if l.startswith(t)).split()
         self.assertEqual(line[1:3], ["done", "beta"])
@@ -116,7 +116,7 @@ class ViewHelpersTest(Base):
         done_line = next(l for l in text.splitlines() if "alpha" in l and "done" in l)
         self.assertEqual(done_line.split()[-1], "done")  # the result is shown above, not repeated here
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), contextlib.redirect_stdout(out):
             cli.main(["show", t])
         self.assertEqual(out.getvalue(), text + "\n")
 
@@ -159,7 +159,7 @@ class UiHelpersTest(Base):
         self.assertEqual((len(rows), total), (6, 6))  # limit=None takes all
 
     def test_ui_refuses_without_a_terminal(self):
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), self.assertRaises(SystemExit):
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), self.assertRaises(SystemExit):
             cli.main(["ui"])
 
 

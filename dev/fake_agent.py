@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in agent for trying nextrunner without spending tokens or touching real agents.
+"""A stand-in agent for trying minion-agents without spending tokens or touching real agents.
 
     fake_agent.py [--edit] [--name NAME] PROMPT
 

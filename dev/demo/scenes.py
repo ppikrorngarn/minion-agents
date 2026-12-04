@@ -6,10 +6,10 @@ import sys
 from pathlib import Path
 
 ENV = {
-    "HOME": os.environ.get("DEMO_HOME", "/private/tmp/nr-demo"),
-    "PATH": os.environ["PATH"],  # nextrunner must be on it
+    "HOME": os.environ.get("DEMO_HOME", "/private/tmp/minion-agents-demo"),
+    "PATH": os.environ["PATH"],  # minion-agents must be on it
     "PS1": "\\[\\e[38;2;122;162;247m\\]$\\[\\e[0m\\] ",
-    "NEXTRUNNER_AGENT": "you",
+    "MINION_AGENTS_AGENT": "you",
     "DEMO_DELAY": "2",
 }
 START = [["hide"], ["type", "cd ~/projects/app; clear\r"], ["sleep", 0.6], ["show"], ["sleep", 0.8]]
@@ -23,22 +23,22 @@ def cmd(line, pause=0.3):
 
 SCENES = {
     "cli": {"cols": 128, "rows": 38, "livefix": True, "typing": [0.018, 0.042], "steps": START + [
-        *cmd('nextrunner add "Summarise the open issues" --body "Group them by area and say where to start."'),
+        *cmd('minion-agents add "Summarise the open issues" --body "Group them by area and say where to start."'),
         ["grab", "issues", ID], ["sleep", 1.0],
-        *cmd('nextrunner add "Find why the nightly build is slow" --to agent-c'), ["wait", ID], ["sleep", 1.0],
-        *cmd("nextrunner dispatch --jobs 2"), ["wait", r"done by.*done by", 40], ["sleep", 2.0],
-        ["mark"], ["type_var", "nextrunner show {issues}"], ["sleep", 0.35], ["keys", ENTER, 0.3],
+        *cmd('minion-agents add "Find why the nightly build is slow" --to agent-c'), ["wait", ID], ["sleep", 1.0],
+        *cmd("minion-agents dispatch --jobs 2"), ["wait", r"done by.*done by", 40], ["sleep", 2.0],
+        ["mark"], ["type_var", "minion-agents show {issues}"], ["sleep", 0.35], ["keys", ENTER, 0.3],
         ["wait", r"agent-b\s+done"], ["sleep", 5.0],
     ]},
     "fanout": {"cols": 112, "rows": 30, "typing": [0.018, 0.042], "steps": START + [
-        *cmd('nextrunner add "Is the cache key safe across users?" --body "Look at the cache middleware." --to agent-a --to agent-b'),
+        *cmd('minion-agents add "Is the cache key safe across users?" --body "Look at the cache middleware." --to agent-a --to agent-b'),
         ["grab", "first", ID], ["wait", ID + r".*" + ID], ["sleep", 1.0],
-        *cmd("nextrunner dispatch --jobs 2"), ["wait", r"done by.*done by", 40], ["sleep", 1.5],
-        ["mark"], ["type_var", "nextrunner compare {first}"], ["sleep", 0.35], ["keys", ENTER, 0.3],
+        *cmd("minion-agents dispatch --jobs 2"), ["wait", r"done by.*done by", 40], ["sleep", 1.5],
+        ["mark"], ["type_var", "minion-agents compare {first}"], ["sleep", 0.35], ["keys", ENTER, 0.3],
         ["wait", r"agent-b\s+done.*export"], ["sleep", 5.0],
     ]},
-    "ui": {"cols": 128, "rows": 38, "livefix": True, "env": {"DEMO_DELAY": "3"}, "steps": START + [
-        *cmd("nextrunner ui", 0.1), ["wait", "Quit", 20], ["sleep", 3.2], ["snap", "start"],
+    "ui": {"cols": 150, "rows": 38, "livefix": True, "env": {"DEMO_DELAY": "3"}, "steps": START + [
+        *cmd("minion-agents ui", 0.1), ["wait", "Quit", 20], ["sleep", 3.2], ["snap", "start"],
         ["keys", "j", 1.8], ["snap", "held"],
         ["keys", "y", 2.0], ["snap", "approved"],
         ["keys", "d", 1.3], ["snap", "dispatchform"], ["keys", ENTER, 1.6], ["snap", "running"],

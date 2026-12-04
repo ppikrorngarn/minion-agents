@@ -23,7 +23,7 @@ class ConfigError(ValueError):
 
 
 def load_config():
-    """Read agents.json where nextrunner looks for it, once, and check it. Raises ConfigError.
+    """Read agents.json where minion-agents looks for it, once, and check it. Raises ConfigError.
 
     agents keeps the failover order and has every "@name" command word replaced by that list's
     words; hooks are the commands to run when a task ends; roots the folders edit tasks may
@@ -32,7 +32,7 @@ def load_config():
     """
     path = paths.agents_file()
     if not path.exists():
-        raise ConfigError(f"no {path}: run `nextrunner init` to write one, then describe your agents")
+        raise ConfigError(f"no {path}: run `minion-agents init` to write one, then describe your agents")
     try:
         raw = json.loads(path.read_text())
     except ValueError as err:
@@ -40,7 +40,7 @@ def load_config():
     try:
         return parse(raw)
     except ConfigError as err:
-        raise ConfigError(f"{path}: {err} (nextrunner doctor explains)") from err
+        raise ConfigError(f"{path}: {err} (minion-agents doctor explains)") from err
 
 
 def parse(raw):

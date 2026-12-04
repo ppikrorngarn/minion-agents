@@ -1,4 +1,4 @@
-"""nextrunner init and nextrunner doctor."""
+"""minion-agents init and minion-agents doctor."""
 import contextlib
 import io
 import json
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from nextrunner import agents, cli, config, setup
+from minion_agents import agents, cli, config, setup
 
 PY = sys.executable
 
@@ -18,7 +18,7 @@ class InitTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        patcher = mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": self.tmp.name})
+        patcher = mock.patch.dict(os.environ, {"MINION_AGENTS_HOME": self.tmp.name})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.path = Path(self.tmp.name) / "agents.json"
@@ -26,7 +26,7 @@ class InitTest(unittest.TestCase):
     def test_writes_the_template_by_default(self):
         lines = setup.init()
         self.assertEqual(json.loads(self.path.read_text()), json.loads(setup.example_text()))
-        self.assertIn("nextrunner doctor", lines[1])
+        self.assertIn("minion-agents doctor", lines[1])
 
     def test_agent_flag_writes_just_those_agents(self):
         setup.init(["bot=bot run --fast", f"other={PY} -c {{prompt}}"])
@@ -168,7 +168,7 @@ class DoctorTest(unittest.TestCase):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         path = Path(home.name) / "agents.json"
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": home.name}):
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_HOME": home.name}):
             path.write_text(json.dumps({"$lists": {"t": ["--x"]}, "a": {"cmd": ["prog", "@t", "{prompt}"]}}))
             cfg = config.load_config()
             self.assertEqual(cfg.agents, {"a": {"cmd": ["prog", "--x", "{prompt}"]}})
@@ -179,10 +179,10 @@ class DoctorTest(unittest.TestCase):
             self.assertIn("no list named 'nope'", str(stop.exception))
 
     def test_load_config_refuses_a_missing_file_and_bad_json(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": tmp}):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"MINION_AGENTS_HOME": tmp}):
             with self.assertRaises(config.ConfigError) as stop:
                 config.load_config()
-            self.assertIn("nextrunner init", str(stop.exception))
+            self.assertIn("minion-agents init", str(stop.exception))
             (Path(tmp) / "agents.json").write_text("{nope")
             with self.assertRaises(config.ConfigError) as stop:
                 config.load_config()
@@ -203,7 +203,7 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(len(errors), 2, errors)
         self.assertTrue(any(e.startswith("a: parallel must be a whole number") for e in errors), errors)
         self.assertTrue(any(e.startswith("b: timeout must be a number") for e in errors), errors)
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": tmp}):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"MINION_AGENTS_HOME": tmp}):
             (Path(tmp) / "agents.json").write_text(json.dumps(raw))
             lines, count = setup.doctor()
         self.assertEqual(count, 2)
@@ -220,7 +220,7 @@ class DoctorTest(unittest.TestCase):
         self.assertTrue(any(e.startswith("a: parallel must be a whole number") for e in errors), errors)
         self.assertIn("b.cmd: cannot find the program 'no-such-program-xyz' on PATH", errors)
         self.assertIn(("ok", "c: read only, parallel 1"), results)  # the good agent is still confirmed
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": tmp}):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"MINION_AGENTS_HOME": tmp}):
             (Path(tmp) / "agents.json").write_text(json.dumps(raw))
             lines, count = setup.doctor()
         self.assertEqual(count, 2)
@@ -300,10 +300,10 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("$hooks.failed: cannot find the program 'no-such-program-xyz' on PATH", errors)
 
     def test_doctor_reports_a_missing_file_and_bad_json(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": tmp}):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"MINION_AGENTS_HOME": tmp}):
             lines, errors = setup.doctor()
             self.assertEqual(errors, 1)
-            self.assertIn("nextrunner init", lines[0])
+            self.assertIn("minion-agents init", lines[0])
             (Path(tmp) / "agents.json").write_text("{nope")
             self.assertEqual(setup.doctor()[1], 1)
 

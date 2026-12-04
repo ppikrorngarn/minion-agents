@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Example LaunchAgent that keeps `nextrunner dispatch --loop` running.
+  Example LaunchAgent that keeps `minion-agents dispatch --loop` running.
   Replace every /PATH/TO/... before use. See "Running the dispatcher all the
   time" in README.md. Nothing here is installed by the project.
 -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>local.nextrunner.dispatch</string>
+  <string>local.minion-agents.dispatch</string>
 
   <key>ProgramArguments</key>
   <array>
-    <string>/PATH/TO/bin/nextrunner</string>
+    <string>/PATH/TO/bin/minion-agents</string>
     <string>dispatch</string>
     <string>--loop</string>
     <string>30</string>
@@ -35,8 +35,8 @@
   <integer>60</integer>
 
   <key>StandardOutPath</key>
-  <string>/PATH/TO/logs/nextrunner-dispatch.log</string>
+  <string>/PATH/TO/logs/minion-agents-dispatch.log</string>
   <key>StandardErrorPath</key>
-  <string>/PATH/TO/logs/nextrunner-dispatch.log</string>
+  <string>/PATH/TO/logs/minion-agents-dispatch.log</string>
 </dict>
 </plist>

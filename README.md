@@ -1,4 +1,4 @@
-# nextrunner
+# minion-agents
 
 A shared task board for a team of AI agents on one machine.
 
@@ -9,46 +9,52 @@ and moves the task to another agent when one fails or runs out of tokens.
 
 The board and dispatcher use only the standard library. The full-screen UI uses [Textual](https://textual.textualize.io/). Needs Python 3.10 or newer, or use the single-file app from a Release, which needs nothing.
 
-![nextrunner ui: approve a held task, start a dispatcher pass, read a result as Markdown, compare a fan-out, add a task](docs/ui.gif)
+![minion-agents ui: approve a held task, start a dispatcher pass, read a result as Markdown, compare a fan-out, add a task](docs/ui.gif)
 
 ## Install
 
 With [uv](https://docs.astral.sh/uv/) (recommended) or pipx, straight from the repository:
 
 ```bash
-uv tool install git+https://github.com/ppikrorngarn/nextrunner       # or: pipx install git+https://github.com/ppikrorngarn/nextrunner
-nextrunner --version
+uv tool install git+https://github.com/ppikrorngarn/minion-agents       # or: pipx install git+https://github.com/ppikrorngarn/minion-agents
+minion-agents --version
 ```
 
+Upgrading from `nextrunner` (this tool's former name): stop its dispatcher, run
+`uv tool uninstall nextrunner`, install as above, and rename any `NEXTRUNNER_*` variable to
+`MINION_AGENTS_*` (a leftover one stops every command until it is renamed). The first command then moves
+the board, agents.json and log to their new folders. Replace an old LaunchAgent with
+[examples/minion-agents.dispatch.plist](examples/minion-agents.dispatch.plist).
+
 Without Python: download the file for your machine from the latest
-[Release](../../releases) (`nextrunner-macos-arm64`, `nextrunner-macos-x64`,
-`nextrunner-linux-x64`, `nextrunner-linux-arm64`, `nextrunner-windows-x64.exe`),
+[Release](../../releases) (`minion-agents-macos-arm64`, `minion-agents-macos-x64`,
+`minion-agents-linux-x64`, `minion-agents-linux-arm64`, `minion-agents-windows-x64.exe`),
 make it executable, and put it on your PATH. The files are not signed: on
 Windows, SmartScreen asks once (More info, then Run anyway); on macOS the
 first run is blocked, so allow it once with:
 
 ```bash
-xattr -d com.apple.quarantine ./nextrunner-macos-arm64
+xattr -d com.apple.quarantine ./minion-agents-macos-arm64
 ```
 
-To work on nextrunner itself: clone it, then `uv tool install -e .` gives you an
-`nextrunner` command that follows your checkout.
+To work on minion-agents itself: clone it, then `uv tool install -e .` gives you a
+`minion-agents` command that follows your checkout.
 
 ## Quick start
 
 ```bash
-nextrunner where                           # which files it uses; see "Where the files live"
-nextrunner init                            # writes a starter agents.json; edit it (or: nextrunner init --agent mybot='mybot run')
-nextrunner doctor                          # checks that every agent's program exists and the settings make sense
-nextrunner add "Summarise the open issues" --body "Details here"
-nextrunner add "Review the change" --body-file brief.md      # a long brief from a file (or - for stdin)
-nextrunner add "Review the change" --body-file brief.md --to agent-a --to agent-b   # a second opinion: one task per agent
-nextrunner compare <id>                                       # their answers, one under another
-nextrunner dispatch
-nextrunner list --all
-nextrunner list --since 2026-10-06 --until 2026-10-06   # what changed that day, done tasks included
-nextrunner status               # the board as text
-nextrunner ui                   # the board full screen
+minion-agents where                           # which files it uses; see "Where the files live"
+minion-agents init                            # writes a starter agents.json; edit it (or: minion-agents init --agent mybot='mybot run')
+minion-agents doctor                          # checks that every agent's program exists and the settings make sense
+minion-agents add "Summarise the open issues" --body "Details here"
+minion-agents add "Review the change" --body-file brief.md      # a long brief from a file (or - for stdin)
+minion-agents add "Review the change" --body-file brief.md --to agent-a --to agent-b   # a second opinion: one task per agent
+minion-agents compare <id>                                       # their answers, one under another
+minion-agents dispatch
+minion-agents list --all
+minion-agents list --since 2026-10-06 --until 2026-10-06   # what changed that day, done tasks included
+minion-agents status               # the board as text
+minion-agents ui                   # the board full screen
 ```
 
 Two tasks and one dispatcher pass. agent-a is out of tokens, so the dispatcher
@@ -64,10 +70,10 @@ A second opinion: the same brief to two agents, then their answers one under ano
 the last hour, how long ago each one last had an event, how much claim time
 is left, which agents are resting, and the five latest events. A running task
 with no event for 15 minutes is marked `STALE` (change it with `--stale
-MINUTES`). It is plain text, so agents and scripts can read it; use `nextrunner ui` to watch the
+MINUTES`). It is plain text, so agents and scripts can read it; use `minion-agents ui` to watch the
 board live.
 
-`nextrunner ui` is the same board full screen, and you can act on it. The task list is on the
+`minion-agents ui` is the same board full screen, and you can act on it. The task list is on the
 left and the selected task on the right: who holds it and for how long, its brief or its
 result (rendered as Markdown, tables included), and its events with colour by kind. In a
 terminal narrower than 110 columns the detail pane moves under the list.
@@ -92,41 +98,41 @@ terminal narrower than 110 columns the detail pane moves under the list.
 The top shows a count chip for each state (● running, ◐ stale, ◌ expired, ○ ready, ✗ blocked,
 ✓ done) and each agent as up with its runs against its `parallel` limit, or resting with the
 time left. A toast appears when a task finishes, blocks or goes stale. A yellow `sandbox` chip
-shows when `NEXTRUNNER_HOME` or another file override is active, so you know it is not your real board.
+shows when `MINION_AGENTS_HOME` or another file override is active, so you know it is not your real board.
 
 ## Where the files live
 
-`nextrunner where` prints them. Each is found the first way that applies: its own variable
-(`NEXTRUNNER_DB`, `NEXTRUNNER_AGENTS`, `NEXTRUNNER_LOG`), then `NEXTRUNNER_HOME` (one folder for all three, or
-`nextrunner --home DIR ...`), then the platform default:
+`minion-agents where` prints them. Each is found the first way that applies: its own variable
+(`MINION_AGENTS_DB`, `MINION_AGENTS_AGENTS`, `MINION_AGENTS_LOG`), then `MINION_AGENTS_HOME` (one folder for all three, or
+`minion-agents --home DIR ...`), then the platform default:
 
 | | `agents.json` | `board.db` | `dispatch.log` |
 |---|---|---|---|
-| macOS | `~/Library/Application Support/nextrunner` | same | `~/Library/Logs/nextrunner` |
-| Linux | `$XDG_CONFIG_HOME/nextrunner` (`~/.config`) | `$XDG_DATA_HOME/nextrunner` (`~/.local/share`) | `$XDG_STATE_HOME/nextrunner` (`~/.local/state`) |
-| Windows | `%APPDATA%\nextrunner` | `%LOCALAPPDATA%\nextrunner` | same as the board |
+| macOS | `~/Library/Application Support/minion-agents` | same | `~/Library/Logs/minion-agents` |
+| Linux | `$XDG_CONFIG_HOME/minion-agents` (`~/.config`) | `$XDG_DATA_HOME/minion-agents` (`~/.local/share`) | `$XDG_STATE_HOME/minion-agents` (`~/.local/state`) |
+| Windows | `%APPDATA%\minion-agents` | `%LOCALAPPDATA%\minion-agents` | same as the board |
 
 ## Trying things out without touching your real board
 
 ```bash
-. dev/env.sh                     # NEXTRUNNER_HOME=.sandbox, with two fake agents that cost nothing
-nextrunner add "try it" --to agent-a   # put [fail], [limit] or [slow] in a title to make the fake agent misbehave
-nextrunner dispatch && nextrunner list --all
+. dev/env.sh                     # MINION_AGENTS_HOME=.sandbox, with two fake agents that cost nothing
+minion-agents add "try it" --to agent-a   # put [fail], [limit] or [slow] in a title to make the fake agent misbehave
+minion-agents dispatch && minion-agents list --all
 ```
 
 Delete `.sandbox/` to start over. The tests do the same on their own: `tests/__init__.py`
-points `NEXTRUNNER_HOME` at a temporary folder before anything runs.
+points `MINION_AGENTS_HOME` at a temporary folder before anything runs.
 
 ## Working the board by hand
 
 Any agent with a shell, or a person, can use the board directly:
 
 ```bash
-nextrunner next --as NAME                 # take the oldest free task, prints a token
-nextrunner note <id> --as NAME "text"     # leave a checkpoint
-nextrunner beat <id> --as NAME [--token T]   # extend the claim
-nextrunner done <id> --as NAME --result "text" [--token T]
-nextrunner release <id> --as NAME --reason "text" [--token T]
+minion-agents next --as NAME                 # take the oldest free task, prints a token
+minion-agents note <id> --as NAME "text"     # leave a checkpoint
+minion-agents beat <id> --as NAME [--token T]   # extend the claim
+minion-agents done <id> --as NAME --result "text" [--token T]
+minion-agents release <id> --as NAME --reason "text" [--token T]
 ```
 
 `claim` and `next` print a token for that claim. Pass it with `--token` to
@@ -138,13 +144,13 @@ name, your `done` is refused instead of overwriting their work. `note`
 takes no token. An agent started by the dispatcher gets no token and does
 not need one; the dispatcher holds the claim and finishes the task.
 
-Run `nextrunner --help` for every command. Set `NEXTRUNNER_AGENT` to skip
+Run `minion-agents --help` for every command. Set `MINION_AGENTS_AGENT` to skip
 `--as`.
 
-Inside a run the dispatcher started (`NEXTRUNNER_RUN` is set to the task's
+Inside a run the dispatcher started (`MINION_AGENTS_RUN` is set to the task's
 ID), the commands that are a person's call are refused: `ok`, `reopen`,
 `cancel`, `down`, `up` and `init`. An edit task added from there is held for
-`nextrunner ok` and must stay inside the running task's folder. See "Safety".
+`minion-agents ok` and must stay inside the running task's folder. See "Safety".
 
 ## How tasks move
 
@@ -167,7 +173,7 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
 - **`--to NAME`** means the task is for that agent first. Other agents take
   it only if that agent fails. Add `--strict` to never reroute.
 - **Fan-out.** `--to` given twice or more makes one strict task per agent,
-  all with the same brief, grouped as a fan-out. `nextrunner compare <id>` prints
+  all with the same brief, grouped as a fan-out. `minion-agents compare <id>` prints
   every answer in the group one under another (`--json` for scripts). A
   fan-out cannot follow an earlier task, since a follow-up continues one
   agent's session.
@@ -179,15 +185,15 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   files must be told where. The folder is stored with `~` expanded and
   made absolute, so a relative `--cwd` means the folder you typed it in,
   not the one the dispatcher later runs in.
-- **Cancel.** `nextrunner cancel <id> [--reason TEXT]` takes a task off the board
+- **Cancel.** `minion-agents cancel <id> [--reason TEXT]` takes a task off the board
   for good when it is ready (held or not), blocked, or its run died. A task
   someone is running is left alone: wait, or let its claim expire. Cancelled
   tasks leave `list` and the open board like done ones (`--all`, `--since`
-  and `t` in the UI still show them), and `nextrunner reopen` brings one back. The
+  and `t` in the UI still show them), and `minion-agents reopen` brings one back. The
   first time a board made before this command is opened, its tasks table is
   rebuilt to allow the new status, and a copy named `board.db.before-cancel`
   is left next to it.
-- **Delete.** `nextrunner delete <id> [<id> ...]` removes tasks for good: the
+- **Delete.** `minion-agents delete <id> [<id> ...]` removes tasks for good: the
   task, its events and its `runs/<id>` traces. There is no undo; use `cancel`
   to take a task off the board and keep its history. `--finished` takes every
   done and cancelled task, `--all` every task, and `--before DATE` (with either)
@@ -204,15 +210,15 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   names the folder. One case leaves a folder behind: a dispatcher stopped
   (Ctrl+C) while running a task that was deleted meanwhile; remove that
   `runs/<id>` folder by hand. An agent inside a dispatched run may not delete.
-- **Held for approval.** `nextrunner add --hold` makes a task that nobody may
+- **Held for approval.** `minion-agents add --hold` makes a task that nobody may
   take, not the dispatcher, not `next`, not `claim`, until a person runs
-  `nextrunner ok <id>` (or presses `y` on it in `nextrunner ui`). Use it when an agent
+  `minion-agents ok <id>` (or presses `y` on it in `minion-agents ui`). Use it when an agent
   drafts work that acts outside the machine, such as a message to post: the
   draft goes on the board held, you read it, and your `ok` is an `approved`
   event on the task with a fingerprint of the brief it covered. A held task
   shows as `held`. This guards against a draft being run before anyone
   looked at it; it is not a lock against an agent with a shell, which can
-  run `nextrunner ok` too.
+  run `minion-agents ok` too.
 - **Lanes.** A task for a name that has no entry in `agents.json` is left
   alone by the dispatcher. Someone pulls it with `next --as NAME`.
 - **Read or edit.** A task is read-only unless you add it with `--edit`.
@@ -223,10 +229,10 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
 
 ## The dispatcher
 
-`nextrunner dispatch` makes one pass. `nextrunner dispatch --loop 30` keeps
+`minion-agents dispatch` makes one pass. `minion-agents dispatch --loop 30` keeps
 running, one pass every 30 seconds.
 
-`nextrunner dispatch --jobs 3` runs up to 3 tasks at once (default 1, one at a
+`minion-agents dispatch --jobs 3` runs up to 3 tasks at once (default 1, one at a
 time). One agent never runs two tasks at the same moment: a task for a busy
 agent waits for it, and a task for anyone goes to the next free agent. Claims,
 tokens, failover and rests work the same as with one job. A pass ends when
@@ -246,13 +252,13 @@ available agent in `agents.json` order. Then:
 | Busy error (the model is at capacity, overloaded, HTTP 429) | Rests that agent for 2 minutes and gives the task to the next agent. A task with no one else to go to waits inside the pass and is retried when the rest ends, resuming the agent's session. Three busy errors from one agent in a pass count as a quota error. This does not count against the task |
 | Quota, credits or login error | Rests that agent for 30 minutes and gives the task to the next agent. A task with no one else to go to is left for the next pass; the dispatcher says until when. This does not count against the task |
 | Any other failure | Records the error and tries the next agent |
-| Every agent failed it | Marks the task blocked. `nextrunner reopen <id>` puts it back |
+| Every agent failed it | Marks the task blocked. `minion-agents reopen <id>` puts it back |
 | An edit task, and no agent has an edit command | Marks the task blocked |
 
 A task someone claimed by hand while the pass was looking at it is left to its new holder, not marked blocked. If the board file is locked when a run's result is written, the dispatcher says so and carries on with the other runs; that task keeps its claim until it expires and a later pass retries it.
 
-`nextrunner agents` shows who is resting and why: the line of the agent's output
-that matched. `nextrunner up NAME` and `nextrunner down NAME` change that by hand.
+`minion-agents agents` shows who is resting and why: the line of the agent's output
+that matched. `minion-agents up NAME` and `minion-agents down NAME` change that by hand.
 `down` takes only an agent in `agents.json`, so a typo is refused instead of resting
 a name nobody starts; `up` also takes a name with a rest row on the board, so a row
 left by an agent removed from `agents.json` (or an old typo) can be cleared.
@@ -278,7 +284,7 @@ files that were clean before and changed during the run:
   agent's sandbox. A run that changed `.git/config` commits nothing, and the
   board says so.
 
-The outcome is a `commit` event on the task (`nextrunner show <id>`). Two
+The outcome is a `commit` event on the task (`minion-agents show <id>`). Two
 `--commit` tasks in the same repository at the same time (`--jobs` above 1)
 can pick up each other's files, so run those one at a time.
 
@@ -288,9 +294,9 @@ Every run the dispatcher starts leaves a `run` event on the task: how long
 it took, the exit code, any usage figures, and the path of a trace file
 holding everything the agent printed on both streams, with the command and
 folder it was started with. Traces live in `runs/<task id>/<attempt>-<agent>.log`
-next to the board (`nextrunner where` shows the folder). `nextrunner show <id>` prints
+next to the board (`minion-agents where` shows the folder). `minion-agents show <id>` prints
 the event; open the file when a reply looks thin or a run failed for no
-clear reason. `nextrunner delete` removes a task's traces with the task; otherwise
+clear reason. `minion-agents delete` removes a task's traces with the task; otherwise
 nothing deletes them, and you can remove the `runs` folder when you like.
 
 Usage figures come from an optional `usage` key on the agent: an object of
@@ -301,8 +307,8 @@ run's output. For an agent that reports cost and turns as JSON:
 "usage": {"cost": "\"total_cost_usd\":\\s*([0-9.]+)", "turns": "\"num_turns\":\\s*(\\d+)"}
 ```
 
-gives `run  41s exit=0 cost=0.0312 turns=7 log=...`. `nextrunner doctor` checks
-the patterns. Figures are whatever the agent reports; nextrunner adds nothing up.
+gives `run  41s exit=0 cost=0.0312 turns=7 log=...`. `minion-agents doctor` checks
+the patterns. Figures are whatever the agent reports; minion-agents adds nothing up.
 
 ### Hooks: hear when a task ends
 
@@ -315,7 +321,7 @@ for finished tasks and a spoken line when an agent rests:
 ```json
 {
   "$hooks": {
-    "done": ["osascript", "-e", "display notification \"{title}\" with title \"nextrunner: {agent} done\""],
+    "done": ["osascript", "-e", "display notification \"{title}\" with title \"minion-agents: {agent} done\""],
     "limited": ["say", "{agent} is resting"]
   },
   "NAME": { "cmd": ["..."] }
@@ -324,7 +330,7 @@ for finished tasks and a spoken line when an agent rests:
 
 Hooks are for telling a person. Output is ignored, a hook has 15 seconds,
 and one that fails is noted on the task as a `hook` event and never counts
-against the task. `nextrunner doctor` checks the programs and placeholders.
+against the task. `minion-agents doctor` checks the programs and placeholders.
 Nothing runs unless you add the key.
 
 `{title}` and `{text}` are what the task and the agent said, so treat them
@@ -336,32 +342,32 @@ takes the text as an argument of its own.
 
 ## Running the dispatcher all the time (macOS)
 
-`examples/nextrunner.dispatch.plist` is a LaunchAgent template that runs
-`nextrunner dispatch --loop 30` at login and restarts it if it exits. Nothing
+`examples/minion-agents.dispatch.plist` is a LaunchAgent template that runs
+`minion-agents dispatch --loop 30` at login and restarts it if it exits. Nothing
 installs it for you.
 
 Install:
 
 ```bash
-cp examples/nextrunner.dispatch.plist ~/Library/LaunchAgents/local.nextrunner.dispatch.plist
+cp examples/minion-agents.dispatch.plist ~/Library/LaunchAgents/local.minion-agents.dispatch.plist
 # edit every /PATH/TO/... in the copy, including PATH for your agent programs
-plutil -lint ~/Library/LaunchAgents/local.nextrunner.dispatch.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.nextrunner.dispatch.plist
-launchctl print gui/$(id -u)/local.nextrunner.dispatch | grep -E 'state|pid'
+plutil -lint ~/Library/LaunchAgents/local.minion-agents.dispatch.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.minion-agents.dispatch.plist
+launchctl print gui/$(id -u)/local.minion-agents.dispatch | grep -E 'state|pid'
 ```
 
 Stop and remove:
 
 ```bash
-launchctl bootout gui/$(id -u)/local.nextrunner.dispatch
-rm ~/Library/LaunchAgents/local.nextrunner.dispatch.plist
+launchctl bootout gui/$(id -u)/local.minion-agents.dispatch
+rm ~/Library/LaunchAgents/local.minion-agents.dispatch.plist
 ```
 
 `bootout` stops it until you bootstrap it again. Because of `KeepAlive`,
 killing the process alone only makes launchd start a new one.
 
 Log: the template sends the dispatcher's output and errors to `dispatch.log`
-(`tail -f` it; `nextrunner where` shows the folder the UI uses). The file grows forever;
+(`tail -f` it; `minion-agents where` shows the folder the UI uses). The file grows forever;
 empty it with `: > dispatch.log` now and then.
 
 Sleep: nothing runs while the Mac sleeps. The dispatcher and any agent it
@@ -376,7 +382,7 @@ The template runs only while you are logged in.
 
 ## agents.json
 
-Key order is the failover order. `nextrunner dispatch`, the UI and `nextrunner doctor`
+Key order is the failover order. `minion-agents dispatch`, the UI and `minion-agents doctor`
 check the file the same way, so a bad setting is refused with a message naming the
 problem instead of crashing a run; `doctor` also checks what depends on your machine
 (the programs on PATH, the folders that exist).
@@ -416,8 +422,8 @@ may use, is written once as a named list and used by name:
 ```
 
 `@safe-tools` stands for the list's words, in place. A list may not use
-another list. `nextrunner doctor` names a `@word` that has no list, and
-`nextrunner agents --expanded` prints every command with the lists filled in.
+another list. `minion-agents doctor` names a `@word` that has no list, and
+`minion-agents agents --expanded` prints every command with the lists filled in.
 
 Placeholders: `{prompt}` is the task text, `{cwd}` the task's folder,
 `{out}` a temporary file path, `{board}` the folder holding the board file
@@ -426,7 +432,7 @@ Placeholders: `{prompt}` is the task text, `{cwd}` the task's folder,
 A command with no `{prompt}` word gets the task text on standard input
 instead. Prefer that when the program reads its prompt from stdin: a prompt
 on the command line is visible to every user on the machine, through `ps`,
-for as long as the run lasts. `nextrunner doctor` says which commands use
+for as long as the run lasts. `minion-agents doctor` says which commands use
 stdin, and the trace keeps the text either way.
 
 `reply` says where the agent's answer is:
@@ -470,7 +476,7 @@ A top-level `"$roots"` lists the folders an edit task may point at:
 ```
 
 With it set, an edit or commit task with a `--cwd` outside every root is
-refused by `nextrunner add` and the UI's add form alike, and an edit task
+refused by `minion-agents add` and the UI's add form alike, and an edit task
 that reaches the board anyway is blocked by the dispatcher instead of run.
 Without it, any folder goes.
 
@@ -485,7 +491,7 @@ instead of starting fresh when:
   task's agent and folder unless you give `--to` or `--cwd`:
 
 ```bash
-nextrunner add "Now add tests for it" --follow t_0e8ea7858s --edit
+minion-agents add "Now add tests for it" --follow t_0e8ea7858s --edit
 ```
 
 If the agent has no resume command for that level, or the follow-up goes to
@@ -500,16 +506,16 @@ its output says, and an ID that also appears in the reply is left alone. Any com
 ## Building the single-file app
 
 ```bash
-uv run --with pyinstaller python packaging/build.py --name nextrunner-macos-arm64
+uv run --with pyinstaller python packaging/build.py --name minion-agents-macos-arm64
 ```
 
-That makes `dist/nextrunner-macos-arm64` (about 16 MB, no Python needed to run it) and a `.sha256`,
+That makes `dist/minion-agents-macos-arm64` (about 16 MB, no Python needed to run it) and a `.sha256`,
 then runs it the way a user would: version, add, dispatch with the fake dev agent, and the UI
 through a pseudo-terminal. PyInstaller cannot cross-compile, so one build per OS and CPU.
 `.github/workflows/release.yml` builds macOS arm64 and x64, Linux x64 and arm64, and Windows
 (experimental: a failed Windows build does not stop the release, and its smoke test skips
 the UI) on a `v*` tag and attaches them to a GitHub Release, with a build provenance
-attestation for each file: `gh attestation verify dist/<file> --repo <owner>/nextrunner`
+attestation for each file: `gh attestation verify dist/<file> --repo <owner>/minion-agents`
 checks that the file came out of that workflow run.
 
 ## Safety
@@ -521,10 +527,10 @@ checks that the file came out of that workflow run.
   them. Keep `cmd` read-only and add `cmd_edit` only for agents you trust
   with changes.
 - `--hold` keeps a task from running before a person looked at it. Every
-  agent the dispatcher starts has `NEXTRUNNER_RUN` set to its task's ID, and
-  with it set, `nextrunner ok`, `reopen`, `cancel`, `down`, `up` and `init` are
+  agent the dispatcher starts has `MINION_AGENTS_RUN` set to its task's ID, and
+  with it set, `minion-agents ok`, `reopen`, `cancel`, `down`, `up` and `init` are
   refused: those are a person's calls. An agent may still add tasks; one added
-  with `--edit` or `--commit` from inside a run is held for `nextrunner ok`
+  with `--edit` or `--commit` from inside a run is held for `minion-agents ok`
   and must stay inside the folder the running task was given.
 - That guard is against text an agent read telling it to approve or widen
   its own work. It is not a security boundary: every agent runs as you, and
@@ -536,7 +542,7 @@ checks that the file came out of that workflow run.
 - The board file is for one machine. Do not put it on a network drive or in
   a synced folder.
 - The board, `agents.json` and the run traces are written readable by your
-  user only, and a folder nextrunner makes is too. A folder that already
+  user only, and a folder minion-agents makes is too. A folder that already
   existed keeps its mode; `chmod 700` it yourself if other people have
   accounts on the machine. The prompt is on the agent's command line while
   a run lasts, where `ps` shows it to every user, unless the command takes

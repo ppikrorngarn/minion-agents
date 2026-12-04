@@ -1,10 +1,10 @@
-"""Every test runs against a throwaway NEXTRUNNER_HOME, so none can touch a real board or agents.json."""
+"""Every test runs against a throwaway MINION_AGENTS_HOME, so none can touch a real board or agents.json."""
 import atexit
 import os
 import tempfile
 
-for var in ("NEXTRUNNER_DB", "NEXTRUNNER_AGENTS", "NEXTRUNNER_LOG"):
+for var in ("MINION_AGENTS_DB", "MINION_AGENTS_AGENTS", "MINION_AGENTS_LOG"):
     os.environ.pop(var, None)
-_home = tempfile.TemporaryDirectory(prefix="nextrunner-test-home-")
+_home = tempfile.TemporaryDirectory(prefix="minion-agents-test-home-")
 atexit.register(_home.cleanup)
-os.environ["NEXTRUNNER_HOME"] = _home.name
+os.environ["MINION_AGENTS_HOME"] = _home.name

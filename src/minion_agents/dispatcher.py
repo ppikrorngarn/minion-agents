@@ -18,12 +18,12 @@ from .runner import build_prompt, command_and_session, commit_changes, git_snaps
 # Set in the environment of every agent the dispatcher starts, to the ID of the task it is
 # running. The command line reads it: inside a run, the commands that are a person's call
 # (ok, reopen, cancel, down, up, init) are refused, and a new edit task is held for approval.
-RUN_VAR = "NEXTRUNNER_RUN"
+RUN_VAR = "MINION_AGENTS_RUN"
 
 
 def self_command():
-    """The command that starts this program again: the bundled app itself, or python -m nextrunner."""
-    return [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "nextrunner"]
+    """The command that starts this program again: the bundled app itself, or python -m minion_agents."""
+    return [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "minion_agents"]
 
 
 def say_now(text):

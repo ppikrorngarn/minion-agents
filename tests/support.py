@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from nextrunner import db, dispatcher
+from minion_agents import db, dispatcher
 
 PY = sys.executable
 

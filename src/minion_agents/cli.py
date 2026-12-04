@@ -1,4 +1,4 @@
-"""The nextrunner command line."""
+"""The minion-agents command line."""
 import argparse
 import json
 import os
@@ -28,20 +28,20 @@ PERSONS_CALL = ("ok", "reopen", "cancel", "delete", "down", "up", "init")  # ref
 PRE_BOARD = ("where", "init", "doctor")  # commands that work without opening the board
 
 DOC = """\
-nextrunner: a shared task board for a team of AI agents.
+minion-agents: a shared task board for a team of AI agents.
 
 State lives in one SQLite file, so no agent owns it and any agent can pick up
-where another stopped. `nextrunner dispatch` is the only orchestrator and it is
+where another stopped. `minion-agents dispatch` is the only orchestrator and it is
 plain code: it starts an agent for each ready task, records the reply word for
 word, and reroutes when an agent fails or runs out of tokens.
 
 Agents with a shell can also work the board themselves:
-    nextrunner next --as NAME         take the next task
-    nextrunner note <id> --as NAME    leave a checkpoint
-    nextrunner done <id> --as NAME --result "..."
+    minion-agents next --as NAME         take the next task
+    minion-agents note <id> --as NAME    leave a checkpoint
+    minion-agents done <id> --as NAME --result "..."
 
-The dispatcher learns how to start each agent from agents.json (see
-`nextrunner init` writes a template). Agent names are free text; the board does not care.
+The dispatcher learns how to start each agent from agents.json (`minion-agents init`
+writes a template). Agent names are free text; the board does not care.
 
 A task is read-only unless it was added with --edit. Each agent has one
 command for read tasks and, if you trust it with changes, a second one for
@@ -51,9 +51,9 @@ edit tasks.
 
 def build_parser():
     """Every command, its flags, and the function that runs it (set_defaults(func=...))."""
-    p = argparse.ArgumentParser(prog="nextrunner", description=DOC, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--version", action="version", version=f"nextrunner {__version__}")
-    p.add_argument("--home", metavar="DIR", help="keep the board, agents.json and log in DIR (same as $NEXTRUNNER_HOME)")
+    p = argparse.ArgumentParser(prog="minion-agents", description=DOC, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=f"minion-agents {__version__}")
+    p.add_argument("--home", metavar="DIR", help="keep the board, agents.json and log in DIR (same as $MINION_AGENTS_HOME)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def cmd(name, help, func, task=False, who=False):
@@ -62,7 +62,7 @@ def build_parser():
         if task:
             sp.add_argument("id")
         if who:
-            sp.add_argument("--as", dest="agent", default=ME, help=f"agent name (default: $NEXTRUNNER_AGENT or {ME})")
+            sp.add_argument("--as", dest="agent", default=ME, help=f"agent name (default: $MINION_AGENTS_AGENT or {ME})")
         return sp
 
     sp = cmd("add", "create a task", cmd_add)
@@ -84,7 +84,7 @@ def build_parser():
     sp.add_argument("--follow", metavar="ID",
                     help="continue task ID's conversation: same agent and folder, resuming its session if it has one")
     sp.add_argument("--hold", action="store_true",
-                    help="nobody may take the task until a person runs `nextrunner ok <id>`; for work that acts outside the machine")
+                    help="nobody may take the task until a person runs `minion-agents ok <id>`; for work that acts outside the machine")
     sp.add_argument("--by", default=ME)
     sp = cmd("list", "list tasks", cmd_list)
     sp.add_argument("--all", action="store_true", help="include done and cancelled tasks")
@@ -152,7 +152,7 @@ def build_parser():
                     help="describe one agent that answers on stdout, for example --agent mybot='mybot run'; repeatable")
     sp.add_argument("--force", action="store_true", help="replace an existing agents.json")
     cmd("doctor", "check agents.json: programs exist, placeholders and reply modes are valid", cmd_doctor)
-    cmd("where", "show which files nextrunner is using, and why", cmd_where)
+    cmd("where", "show which files minion-agents is using, and why", cmd_where)
     sp = cmd("ui", "full-screen board you can act on: add, follow up, approve, cancel, reopen, delete, dispatch, pause", cmd_ui)
     sp.add_argument("--stale", type=float, default=15, metavar="MINUTES")
     return p
@@ -222,7 +222,17 @@ def main(argv=None):
     if a.cmd == "add":
         prepare_brief(a, p)
     if a.home:
-        os.environ["NEXTRUNNER_HOME"] = a.home
+        os.environ["MINION_AGENTS_HOME"] = a.home
+    if paths.former_variables():
+        sys.exit(f"refused: rename {', '.join(paths.former_variables())} to start with MINION_AGENTS_; "
+                 f"names from the tool's former name ({paths.FORMER_APP}) are no longer read")
+    moved, problems = paths.adopt_former_dirs()
+    for old, new in moved:
+        print(f"moved {old} to {new} (the tool's former name was {paths.FORMER_APP})", file=sys.stderr)
+    for problem in problems:
+        print(f"warning: {problem}", file=sys.stderr)
+    if problems and a.cmd not in ("where", "doctor"):
+        sys.exit(1)  # going on would start an empty board in the new folder, and the old one would never move
     a.run = os.environ.get(RUN_VAR)  # the task this command runs inside, when the dispatcher started it
     if a.run and a.cmd in PERSONS_CALL:
         sys.exit(f"refused: `{a.cmd}` is a person's call, and this command runs inside task {a.run}, "
@@ -278,7 +288,7 @@ def cmd_add(a, conn):
              + (f" ({own_cwd})" if own_cwd else ""))
         if not a.hold:
             a.hold = True
-            print(f"held: an edit task added from inside task {a.run} waits for `nextrunner ok`", file=sys.stderr)
+            print(f"held: an edit task added from inside task {a.run} waits for `minion-agents ok`", file=sys.stderr)
     try:
         if len(a.to) > 1:
             ids = fan_out(conn, a.title, a.body, a.to, cwd=folder, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold)
@@ -413,14 +423,14 @@ def cmd_agents(a, conn):
 
 
 def cmd_down(a, conn):
-    need(a.name in load_config().agents, f"{a.name} is not an agent in agents.json; nextrunner agents lists the names")
+    need(a.name in load_config().agents, f"{a.name} is not an agent in agents.json; minion-agents agents lists the names")
     set_down(conn, a.name, a.minutes, a.reason)
 
 
 def cmd_up(a, conn):
     # A rest row may outlive its agent in agents.json (removed, or an old typo): up clears it too.
     need(agent_row(conn, a.name) or a.name in load_config().agents,
-         f"{a.name} is not an agent in agents.json and has no rest row; nextrunner agents lists the names")
+         f"{a.name} is not an agent in agents.json and has no rest row; minion-agents agents lists the names")
     set_up(conn, a.name)
 
 

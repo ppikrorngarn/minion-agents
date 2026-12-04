@@ -11,7 +11,7 @@ from unittest import mock
 from rich.console import Console
 from textual.widgets import DataTable
 
-from nextrunner import board, db, routing, tui, view
+from minion_agents import board, db, routing, tui, view
 
 
 def table_text(widget):
@@ -44,7 +44,7 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.tmp.cleanup)
         home = Path(self.tmp.name)
         (home / "agents.json").write_text(json.dumps({"alpha": {"cmd": ["x"], "parallel": 2}, "beta": {"cmd": ["y"]}}))
-        patcher = mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": str(home)})
+        patcher = mock.patch.dict(os.environ, {"MINION_AGENTS_HOME": str(home)})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.conn = db.connect()
@@ -313,7 +313,7 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await pilot.press("enter")  # open the first task full screen
             await pilot.pause()
-            board.delete(self.conn, [self.first])  # as if `nextrunner delete` ran in another terminal
+            board.delete(self.conn, [self.first])  # as if `minion-agents delete` ran in another terminal
             app.screen.refresh_task()
             await pilot.pause()
             self.assertIn(f"{self.first} was deleted", text_of(app.screen.query_one("#d-head")))
@@ -543,7 +543,7 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
         app = self.app()
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            self.assertIn("nextrunner init", text_of(app.query_one("#agents")))
+            self.assertIn("minion-agents init", text_of(app.query_one("#agents")))
 
     async def test_a_bad_agents_file_shows_the_problem_not_missing(self):
         (Path(self.tmp.name) / "agents.json").write_text('{"alpha": {"cmd": ["x"], "parallel": "2"}}')

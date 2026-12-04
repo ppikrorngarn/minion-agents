@@ -3,7 +3,7 @@
 # (brew install agg ffmpeg), gifsicle optional. Usage: dev/demo/make.sh [cli] [fanout] [ui]
 set -euo pipefail
 cd "$(dirname "$0")"
-OUT="${TMPDIR:-/tmp}/nr-demo-out"
+OUT="${TMPDIR:-/tmp}/minion-agents-demo-out"
 DOCS="$(cd ../.. && pwd)/docs"
 # Tokyo Night, to match the UI's default theme: background, foreground, then the 16 ANSI colours.
 TN="1a1b26,c0caf5,15161e,f7768e,9ece6a,e0af68,7aa2f7,bb9af7,7dcfff,a9b1d6,414868,f7768e,9ece6a,e0af68,7aa2f7,bb9af7,7dcfff,c0caf5"
@@ -19,4 +19,4 @@ for scene in ${@:-cli fanout ui}; do
   fi
   echo "docs/$scene.gif  $(du -h "$DOCS/$scene.gif" | cut -f1)"
 done
-rm -rf "${DEMO_HOME:-/private/tmp/nr-demo}"
+rm -rf "${DEMO_HOME:-/private/tmp/minion-agents-demo}"

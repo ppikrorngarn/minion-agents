@@ -1,4 +1,4 @@
-"""First-run help: `nextrunner init` writes a starter agents.json, `nextrunner doctor` checks the one you have."""
+"""First-run help: `minion-agents init` writes a starter agents.json, `minion-agents doctor` checks the one you have."""
 import json
 import os
 import shlex
@@ -12,7 +12,7 @@ from .config import COMMAND_KEYS
 
 
 def example_text():
-    return resources.files("nextrunner").joinpath("agents.example.json").read_text()
+    return resources.files("minion_agents").joinpath("agents.example.json").read_text()
 
 
 def split_command(command):
@@ -36,7 +36,7 @@ def parse_agent(text):
 
 
 def init(agent_args=(), force=False):
-    """Write agents.json where nextrunner looks for it. Returns lines to print.
+    """Write agents.json where minion-agents looks for it. Returns lines to print.
 
     With no --agent it writes the annotated-by-example template (placeholder commands to replace).
     With --agent NAME='command ...' (repeatable) it writes just those agents, read-only, each
@@ -54,7 +54,7 @@ def init(agent_args=(), force=False):
     paths.private_file(path, text)  # commands may carry flags a person would not show around
     kind = "your agents" if agent_args else "a template with placeholder agents"
     return [f"wrote {path} ({kind})",
-            "next: edit it so each command starts your real agent, then run: nextrunner doctor",
+            "next: edit it so each command starts your real agent, then run: minion-agents doctor",
             "      the README's agents.json section explains every field"]
 
 
@@ -128,7 +128,7 @@ def doctor():
     """Check agents.json. Returns (lines to print, number of errors)."""
     path = paths.agents_file()
     if not path.exists():
-        return [f"error: {path} does not exist; run: nextrunner init"], 1
+        return [f"error: {path} does not exist; run: minion-agents init"], 1
     try:
         agents = json.loads(path.read_text())
     except ValueError as err:
