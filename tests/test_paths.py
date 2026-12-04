@@ -139,7 +139,8 @@ class PathsTest(unittest.TestCase):
             self.assertTrue(board.with_name("board.db-shm").exists())
             moved, problems = paths.adopt_former_dirs()
             self.assertEqual((moved, problems), ([(board.parent, Path(tmp, "d", "minion-agents"))], []))
-            self.assertEqual(sqlite3.connect(paths.db_file()).execute("SELECT x FROM t").fetchall(), [(1,)])
+            with contextlib.closing(sqlite3.connect(paths.db_file())) as moved_board:  # Windows cannot delete an open file
+                self.assertEqual(moved_board.execute("SELECT x FROM t").fetchall(), [(1,)])
 
     def test_a_pending_move_stops_commands_that_open_the_board(self):
         with tempfile.TemporaryDirectory() as tmp, self.linux_with_former_board(tmp), \
