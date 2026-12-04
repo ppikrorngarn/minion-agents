@@ -50,7 +50,7 @@ wheels = [
 ]
 
 [[package]]
-name = "nextrunner"
+name = "minion-agents"
 source = { editable = "." }
 dependencies = [
     { name = "textual" },

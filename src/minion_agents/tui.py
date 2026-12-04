@@ -1,7 +1,7 @@
-"""`nextrunner ui`: the board full screen, with keys to act on it (Textual).
+"""`minion-agents ui`: the board full screen, with keys to act on it (Textual).
 
 The dispatcher it starts is a separate process that keeps going if the UI is
-closed; its output goes to the dispatch log (`nextrunner where` shows the path).
+closed; its output goes to the dispatch log (`minion-agents where` shows the path).
 """
 import json
 import math
@@ -353,7 +353,7 @@ def agents_line(status, problem=""):
             line.append(f"{a['running']}/{a['parallel']}   ", style="dim")
         else:
             line.append(f"◌ {a['name']} resting {a['left']}   ", style="yellow")
-    return line if status else Text(f"agents  {problem or 'none: agents.json is missing (run nextrunner init)'}", style="dim")
+    return line if status else Text(f"agents  {problem or 'none: agents.json is missing (run minion-agents init)'}", style="dim")
 
 
 def events_table(conn, task_id, limit=12, cut=300):
@@ -374,7 +374,7 @@ def events_table(conn, task_id, limit=12, cut=300):
 
 
 class BoardApp(App):
-    TITLE = "nextrunner"
+    TITLE = "minion-agents"
     BINDINGS = [
         Binding("a", "add", "Add"),
         Binding("f", "follow_up", "Follow-up"),
@@ -539,7 +539,7 @@ class BoardApp(App):
             self.selected = ids[0] if ids else None
         if self.selected:
             table.move_cursor(row=ids.index(self.selected), animate=False)
-        title = Text(f"nextrunner  {time.strftime('%H:%M:%S', time.localtime(t))}", style="bold")
+        title = Text(f"minion-agents  {time.strftime('%H:%M:%S', time.localtime(t))}", style="bold")
         if paths.is_sandboxed():
             title.append("  ")
             title.append_text(chip("sandbox", "sandbox"))

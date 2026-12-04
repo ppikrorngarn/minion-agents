@@ -9,7 +9,7 @@ from .agents import outside_roots
 from .db import APPROVED, BEAT, CANCELLED, CLAIMABLE, CLAIMED, CREATED, DONE, FAILED, FAILED_BEFORE_REOPEN, FAN_OUT, \
     LIMITED, NOTE, RELEASED, REOPENED, SESSION, board_dir, get, log, now, tx
 
-ME = os.environ.get("NEXTRUNNER_AGENT", "human")
+ME = os.environ.get("MINION_AGENTS_AGENT", "human")
 
 ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
 ID_EPOCH = 1767225600  # 2026-01-01 00:00 UTC; six base-36 digits of seconds last until about 2095

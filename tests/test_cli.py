@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
-from nextrunner import board, cli, config, db, dispatcher, forms, routing, view
+from minion_agents import board, cli, config, db, dispatcher, forms, routing, view
 from tests.support import ECHO, OK, PY, Base
 
 
@@ -16,7 +16,7 @@ class FanOutTest(Base):
     """--to twice or more: one strict task per agent, and compare shows the answers together."""
 
     def cli(self, *args, stdin=None):
-        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        env = mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path})
         with env, contextlib.redirect_stdout(io.StringIO()) as out, mock.patch("sys.stdin", io.StringIO(stdin or "")):
             cli.main(list(args))
         return out.getvalue()
@@ -24,7 +24,7 @@ class FanOutTest(Base):
     def refused(self, *args):
         """What a refused command says: argparse writes to stderr, `need` puts it in the SystemExit."""
         with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()) as err, \
-                mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+                mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}):
             cli.main(list(args))
         return err.getvalue() + str(stop.exception)
 
@@ -122,7 +122,7 @@ class FanOutTest(Base):
 
 class BodyFileTest(Base):
     def add(self, *args, stdin=None):
-        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        env = mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path})
         with env, contextlib.redirect_stdout(io.StringIO()) as out, \
                 mock.patch("sys.stdin", io.StringIO(stdin or "")):
             cli.main(["add", "titled", *args])
@@ -156,10 +156,10 @@ class BodyFileTest(Base):
 
 
 class ListByDateTest(Base):
-    """nextrunner list --since / --until pick tasks by when they last changed."""
+    """minion-agents list --since / --until pick tasks by when they last changed."""
 
     def run_list(self, *args):
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(io.StringIO()) as out:
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), contextlib.redirect_stdout(io.StringIO()) as out:
             cli.main(["list", *args])
         return out.getvalue()
 
@@ -187,7 +187,7 @@ class ListByDateTest(Base):
     def test_bad_dates_are_refused(self):
         for args in (["--since", "yesterday"], ["--since", "2026-10-07", "--until", "2026-10-06"]):
             with self.subTest(args=args), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), \
-                    mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+                    mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}):
                 cli.main(["list", *args])
 
     def test_list_tasks_query_picks_by_last_change(self):
@@ -210,7 +210,7 @@ class DispatchedRunTest(Base):
         self.folder = Path(self.tmp.name) / "work"
         self.folder.mkdir()
         self.task = board.add(self.conn, "the running task", to="alpha", cwd=str(self.folder), edit=True)
-        patcher = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, dispatcher.RUN_VAR: self.task})
+        patcher = mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path, dispatcher.RUN_VAR: self.task})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -254,7 +254,7 @@ class DispatchedRunTest(Base):
         out, err = self.cli("add", "fix it", "--edit", "--cwd", str(sub))
         task = db.get(self.conn, out.strip())
         self.assertEqual((task["held"], task["edit"]), (1, 1))
-        self.assertIn("waits for `nextrunner ok`", err)
+        self.assertIn("waits for `minion-agents ok`", err)
         out, _ = self.cli("add", "fix it, already held", "--commit", "--cwd", str(self.folder), "--hold")
         self.assertEqual(db.get(self.conn, out.strip())["held"], 1)
         elsewhere = Path(self.tmp.name) / "elsewhere"
@@ -284,7 +284,7 @@ class NewTaskRulesTest(Base):
     """board.check_new_task: the rules both front ends share, and the folder stored expanded and absolute."""
 
     def cli(self, *args):
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), \
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             cli.main(list(args))
         return out.getvalue().strip()
@@ -351,7 +351,7 @@ class ConfigFileTest(Base):
     def setUp(self):
         super().setUp()
         self.path = Path(self.tmp.name) / "agents.json"
-        patcher = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(self.path)})
+        patcher = mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path, "MINION_AGENTS_AGENTS": str(self.path)})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -386,7 +386,7 @@ class AgentsCommandTest(Base):
         path = Path(self.tmp.name) / "agents.json"
         path.write_text('{"alpha": {"cmd": ["x"], "cmd_edit": ["x"], "parallel": 3}, "beta": {"cmd": ["x"]}}')
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(path)}), \
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path, "MINION_AGENTS_AGENTS": str(path)}), \
                 contextlib.redirect_stdout(out):
             cli.main(["agents"])
         lines = out.getvalue().splitlines()
@@ -398,7 +398,7 @@ class AgentsCommandTest(Base):
         path.write_text('{"alpha": {"cmd": ["x", "--flag"], "cmd_edit": ["y"]}}')
         routing.set_down(self.conn, "alpha", 30, "You've hit your usage limit")
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(path)}), \
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path, "MINION_AGENTS_AGENTS": str(path)}), \
                 contextlib.redirect_stdout(out):
             cli.main(["agents", "--expanded"])
         text = out.getvalue()
@@ -413,7 +413,7 @@ class DownUpTest(Base):
         super().setUp()
         self.agents_file = Path(self.tmp.name) / "agents.json"
         self.agents_file.write_text('{"alpha": {"cmd": ["x"]}}')
-        self.env = {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(self.agents_file)}
+        self.env = {"MINION_AGENTS_DB": self.db_path, "MINION_AGENTS_AGENTS": str(self.agents_file)}
 
     def refused(self, *args):
         with mock.patch.dict(os.environ, self.env), self.assertRaises(SystemExit) as stop:
@@ -440,14 +440,14 @@ class CliCommandsTest(Base):
     """The commands an agent or person runs by hand, each through its own function in cli."""
 
     def cli(self, *args):
-        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        env = mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path})
         with env, contextlib.redirect_stdout(io.StringIO()) as out:
             cli.main(list(args))
         return out.getvalue()
 
     def refused(self, *args):
         with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()), \
-                mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+                mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}):
             cli.main(list(args))
         return str(stop.exception)
 
@@ -490,7 +490,7 @@ class CliCommandsTest(Base):
     def test_down_and_up_change_an_agent_by_hand(self):
         path = Path(self.tmp.name) / "agents.json"
         path.write_text('{"alpha": {"cmd": ["x"]}}')
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_AGENTS": str(path)}):
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_AGENTS": str(path)}):
             self.cli("down", "alpha", "--minutes", "30", "--reason", "resting")
             self.assertFalse(routing.is_up(self.conn, "alpha"))
             self.cli("up", "alpha")
@@ -514,10 +514,10 @@ class Terminal(io.StringIO):
 
 
 class DeleteCliTest(Base):
-    """nextrunner delete: which tasks, the question before it acts, and what it refuses."""
+    """minion-agents delete: which tasks, the question before it acts, and what it refuses."""
 
     def cli(self, *args, stdin=None):
-        env = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path})
+        env = mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path})
         with env, contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err, \
                 mock.patch("sys.stdin", stdin or io.StringIO()):
             cli.main(list(args))
@@ -683,7 +683,7 @@ class DeleteCliTest(Base):
 
     def test_an_unknown_id_is_named_and_refused(self):
         with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()) as err, \
-                contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+                contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}):
             cli.main(["delete", "t_nope", "--yes"])
         self.assertEqual(stop.exception.code, 1)
         self.assertIn("kept t_nope: no such task", err.getvalue())

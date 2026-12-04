@@ -1,4 +1,4 @@
-# Working the nextrunner board: instructions for an agent
+# Working the minion-agents board: instructions for an agent
 
 Give this file, adapted to your names, to every agent that may use the board
 (as a skill, a system prompt section, or an `AGENTS.md` entry).
@@ -9,7 +9,7 @@ A shared task board on this machine. No agent is in charge. Tasks, notes and
 results live in one SQLite file. A dispatcher, which is plain code, starts
 agents and moves a task to another agent when one fails or runs out of tokens.
 
-- Command: `nextrunner` (on PATH). `nextrunner --help` lists every command; `nextrunner where`
+- Command: `minion-agents` (on PATH). `minion-agents --help` lists every command; `minion-agents where`
   shows which files it uses.
 - Names on the board: one per entry in `agents.json` (say `agent-a`,
   `agent-b`), plus any name a person or an interactive session uses by hand
@@ -31,16 +31,16 @@ records your reply.
 
 ## Taking a task by hand
 
-1. `nextrunner list`, then `nextrunner next --as NAME` (the oldest free task for you or
-   anyone). For a task meant for another agent: `nextrunner claim <id> --as NAME
+1. `minion-agents list`, then `minion-agents next --as NAME` (the oldest free task for you or
+   anyone). For a task meant for another agent: `minion-agents claim <id> --as NAME
    --steal`. Both print a token for this claim; keep it.
-2. `nextrunner show <id>` and read every event before starting.
-3. Work. At each checkpoint: `nextrunner note <id> --as NAME "<state; evidence;
+2. `minion-agents show <id>` and read every event before starting.
+3. Work. At each checkpoint: `minion-agents note <id> --as NAME "<state; evidence;
    next step>"`. `note` takes no token.
-4. A claim lasts 15 minutes. For longer work, `nextrunner beat <id> --as NAME
+4. A claim lasts 15 minutes. For longer work, `minion-agents beat <id> --as NAME
    --token <token>` before it runs out, or claim with `--ttl 3600`.
-5. Finished: `nextrunner done <id> --as NAME --result "<result>" --token <token>`.
-   Cannot finish: `nextrunner release <id> --as NAME --reason "<why, what is left>"
+5. Finished: `minion-agents done <id> --as NAME --result "<result>" --token <token>`.
+   Cannot finish: `minion-agents release <id> --as NAME --reason "<why, what is left>"
    --token <token>`.
 
 Pass the token whenever you took the task by hand. If your claim expired and
@@ -50,14 +50,14 @@ instead of overwriting the newer work.
 ## Handing work to another agent
 
 ```bash
-nextrunner add "<title>" --body-file brief.md --to agent-b --cwd <folder> --by NAME
-nextrunner dispatch                 # starts the agents; run it in the background
-nextrunner show <id>                # read the result
+minion-agents add "<title>" --body-file brief.md --to agent-b --cwd <folder> --by NAME
+minion-agents dispatch                 # starts the agents; run it in the background
+minion-agents show <id>                # read the result
 ```
 
 - The brief must stand alone: goal, folder, what is already known, what
   "done" looks like, and whether the agent may change anything.
-- For longer work, ask in the brief for an `nextrunner note` at each checkpoint, so
+- For longer work, ask in the brief for a `minion-agents note` at each checkpoint, so
   a stopped run leaves something for the next agent.
 - `--to X`: X goes first; another agent takes over if X fails. `--strict`:
   only X. No `--to`: the first available agent.
@@ -66,11 +66,11 @@ nextrunner show <id>                # read the result
 - `--follow <id>` continues an earlier task's conversation with the same
   agent, resuming its session when the agent supports that.
 - `--to` twice or more: one strict task per agent with the same brief;
-  `nextrunner compare <id>` shows the answers together.
-- `--hold`: nobody may take the task until a person runs `nextrunner ok <id>`. Use
+  `minion-agents compare <id>` shows the answers together.
+- `--hold`: nobody may take the task until a person runs `minion-agents ok <id>`. Use
   it for anything that acts outside the machine (a message to post, a thing
   to publish). The approval is the person's: inside a run the dispatcher
-  started, `nextrunner ok` is refused, and so are `reopen`, `cancel`, `down`,
+  started, `minion-agents ok` is refused, and so are `reopen`, `cancel`, `down`,
   `up` and `init`. An `--edit` or `--commit` task you add from inside a run
   is held for the person and must stay inside your task's folder.
 
@@ -83,5 +83,5 @@ nextrunner show <id>                # read the result
   another agent to get around an approval.
 - No secrets on the board.
 - Do not loosen `agents.json`; a person approves each change to it.
-- If an `nextrunner` command is refused in a headless run, put the checkpoint in
+- If a `minion-agents` command is refused in a headless run, put the checkpoint in
   your final reply instead.

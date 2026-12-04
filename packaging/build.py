@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the single-file app with PyInstaller and prove it works.
 
-    uv run --with pyinstaller python packaging/build.py [--name nextrunner-macos-arm64]
+    uv run --with pyinstaller python packaging/build.py [--name minion-agents-macos-arm64]
 
 PyInstaller cannot cross-compile: the app is built for the OS and CPU this runs on.
 CI runs it once per target (see .github/workflows/release.yml). The result is
@@ -29,7 +29,7 @@ def build(name):
     # warning that the Windows libraries it calls (shell32, ole32) are missing.
     skip = [] if sys.platform == "win32" else ["--exclude-module", "platformdirs.windows"]
     subprocess.run([sys.executable, "-m", "PyInstaller", "--onefile", "--name", name, *skip,
-                    "--collect-all", "textual", "--add-data", f"{ROOT / 'src' / 'nextrunner' / 'agents.example.json'}{os.pathsep}nextrunner", "--collect-all", "rich", "--paths", str(ROOT / "src"),
+                    "--collect-all", "textual", "--add-data", f"{ROOT / 'src' / 'minion_agents' / 'agents.example.json'}{os.pathsep}minion_agents", "--collect-all", "rich", "--paths", str(ROOT / "src"),
                     "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"),
                     "--specpath", str(ROOT / "build"), "--noconfirm", "--log-level", "WARN",
                     str(ROOT / "packaging" / "entry.py")], check=True)
@@ -42,14 +42,14 @@ def build(name):
 def run(exe, *args, env, timeout=60):
     result = subprocess.run([str(exe), *args], env=env, capture_output=True, text=True, timeout=timeout)
     if result.returncode:
-        sys.exit(f"FAILED: nextrunner {' '.join(args)}\n{result.stdout}\n{result.stderr}")
+        sys.exit(f"FAILED: minion-agents {' '.join(args)}\n{result.stdout}\n{result.stderr}")
     return result.stdout
 
 
 def smoke(exe):
     fake = ROOT / "dev" / "fake_agent.py"
     with tempfile.TemporaryDirectory() as home:
-        env = {**os.environ, "NEXTRUNNER_HOME": home}
+        env = {**os.environ, "MINION_AGENTS_HOME": home}
         fake_cmd = [sys.executable, str(fake), "--name", "agent-a", "{prompt}"]
         (Path(home) / "agents.json").write_text(json.dumps(
             {"agent-a": {"cmd": fake_cmd, "reply": "stdout"}}))
@@ -89,7 +89,7 @@ def smoke_ui(exe, env):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--name", default="nextrunner")
+    ap.add_argument("--name", default="minion-agents")
     ap.add_argument("--no-build", action="store_true", help="only run the smoke test on dist/<name>")
     args = ap.parse_args()
     exe = ROOT / "dist" / (args.name + EXE) if args.no_build else build(args.name)

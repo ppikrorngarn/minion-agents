@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
-from nextrunner import agents, board, cli, config, db, dispatcher, forms, limits, routing
+from minion_agents import agents, board, cli, config, db, dispatcher, forms, limits, routing
 from tests.support import BROKEN, ECHO, LIMITED, OK, PY, Base
 
 
@@ -200,7 +200,7 @@ class DispatchTest(Base):
                 board.claim(conn, task["id"], "human", steal=True)  # taken by hand just before the block
             return agent, why
 
-        with mock.patch("nextrunner.dispatcher.pick_agent", pick):
+        with mock.patch("minion_agents.dispatcher.pick_agent", pick):
             dispatcher.dispatch(self.conn, agents={"alpha": BROKEN}, timeout=30, say=said.append,
                                 hooks={"blocked": hook})
         self.assertEqual((self.status(t), db.get(self.conn, t)["claimed_by"]), ("running", "human"))
@@ -455,21 +455,21 @@ class JobsTest(Base):
                 raise sqlite3.OperationalError("database is locked")
             return real_done(conn, task_id, agent, result, token)
 
-        with mock.patch("nextrunner.dispatcher.done", done):
+        with mock.patch("minion_agents.dispatcher.done", done):
             said = self.run_jobs({"alpha": OK, "beta": OK}, jobs=2)
         self.assertEqual((self.status(b), db.get(self.conn, b)["result"]), ("done", "reply from a working agent"))
         self.assertEqual(self.status(a), "running")
         self.assertTrue(any("board write failed" in line for line in said), said)
 
     def test_jobs_below_one_is_refused(self):
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), self.assertRaises(SystemExit), \
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), self.assertRaises(SystemExit), \
                 contextlib.redirect_stderr(io.StringIO()):
             cli.main(["dispatch", "--jobs", "0"])
 
     def test_loop_must_be_a_number_of_seconds_above_0(self):
         for loop in ("0", "-5", "nan", "inf"):
             err = io.StringIO()
-            with self.subTest(loop=loop), mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), \
+            with self.subTest(loop=loop), mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), \
                     self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(err):
                 cli.main(["dispatch", "--loop", loop])
             self.assertEqual(stop.exception.code, 2)
@@ -530,7 +530,7 @@ class HooksTest(Base):
         home = Path(self.tmp.name) / "home"; home.mkdir()
         (home / "agents.json").write_text(json.dumps({
             "$lists": {"fields": cmd[4:]}, "$hooks": {"done": cmd[:4] + ["@fields"]}, "alpha": OK}))
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_HOME": str(home)}):
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_HOME": str(home)}):
             self.assertEqual(config.load_config().hooks, {"done": cmd})
             t = board.add(self.conn, "from file", to="alpha")
             dispatcher.dispatch(self.conn, timeout=30, say=lambda l: None)
@@ -636,7 +636,7 @@ class RootsTest(Base):
         self.outside.mkdir()
         agents_file = Path(self.tmp.name) / "agents.json"
         agents_file.write_text(json.dumps({"$roots": [str(Path(self.tmp.name) / "code")], "alpha": self.EDITOR}))
-        patcher = mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path, "NEXTRUNNER_AGENTS": str(agents_file)})
+        patcher = mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path, "MINION_AGENTS_AGENTS": str(agents_file)})
         patcher.start()
         self.addCleanup(patcher.stop)
 

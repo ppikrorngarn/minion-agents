@@ -9,7 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 from unittest import mock
-from nextrunner import board, cli, db, dispatcher, runner
+from minion_agents import board, cli, db, dispatcher, runner
 from tests.support import BROKEN, ECHO, OK, PY, Base
 
 
@@ -97,7 +97,7 @@ class TraceTest(Base):
     def test_show_prints_the_run_event(self):
         t = board.add(self.conn, "shown", to="alpha")
         self.dispatch({"alpha": OK})
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(io.StringIO()) as out:
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), contextlib.redirect_stdout(io.StringIO()) as out:
             cli.main(["show", t])
         self.assertRegex(out.getvalue(), r"alpha\s+run\s+\d+s exit=0 log=")
 
@@ -180,7 +180,7 @@ class StopTest(Base):
         handlers = {}
         with mock.patch.object(cli.signal, "signal", side_effect=lambda sig, fn: handlers.__setitem__(sig, fn)), \
                 mock.patch.object(cli, "dispatch"), \
-                mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}):
+                mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}):
             cli.main(["dispatch"])
         with self.assertRaises(SystemExit) as stop:
             handlers[signal.SIGTERM](signal.SIGTERM, None)
@@ -432,7 +432,7 @@ class SessionTest(Base):
 
     def test_follow_needs_an_existing_task(self):
         with self.assertRaises(SystemExit):
-            with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stderr(io.StringIO()):
+            with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), contextlib.redirect_stderr(io.StringIO()):
                 cli.main(["add", "x", "--follow", "t_missing"])
 
     def test_old_board_gains_the_follows_column(self):
@@ -448,7 +448,7 @@ class SessionTest(Base):
     def test_strict_follow_needs_no_to(self):
         first = board.add(self.conn, "first", to="alpha")
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"NEXTRUNNER_DB": self.db_path}), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), contextlib.redirect_stdout(out):
             cli.main(["add", "follow-up", "--follow", first, "--strict"])
         task = db.get(self.conn, out.getvalue().strip())
         self.assertEqual((task["assignee"], task["strict"], task["follows"]), ("alpha", 1, first))

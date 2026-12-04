@@ -65,10 +65,10 @@ def render_task(conn, task):
     if task["follows"]:
         lines.append(f"  follows:  {task['follows']}")
     if task["fanout"]:
-        lines.append(f"  fan-out:  {task['fanout']}; `nextrunner compare {task['id']}` shows every answer")
+        lines.append(f"  fan-out:  {task['fanout']}; `minion-agents compare {task['id']}` shows every answer")
     lines.append(f"  attempts: {task['attempts']}")
     if task["status"] == "ready" and task["held"]:
-        lines.append(f"  held:     waiting for approval; `nextrunner ok {task['id']}` lets it run")
+        lines.append(f"  held:     waiting for approval; `minion-agents ok {task['id']}` lets it run")
     if task["body"]:
         lines += ["", task["body"]]
     if task["result"] is not None:
@@ -176,7 +176,7 @@ def render_status(conn, stale_min=15, width=100, color=False):
         return f"\033[{paint.get(key, '0')}m{text}\033[0m" if color else text
 
     t, rows, summary = board_view(conn, stale_min)
-    lines = [f"nextrunner  {time.strftime('%H:%M:%S', time.localtime(t))}  {summary}", ""]
+    lines = [f"minion-agents  {time.strftime('%H:%M:%S', time.localtime(t))}  {summary}", ""]
     lines += [colored(head + task["title"][:max(10, width - len(head))], state) for task, state, head in rows]
     lines += [] if rows else ["no open tasks"]
     resting = conn.execute("SELECT * FROM agents WHERE down_until > ? ORDER BY name", (t,)).fetchall()
@@ -187,9 +187,9 @@ def render_status(conn, stale_min=15, width=100, color=False):
     if events:
         lines += ["", "latest:"] + events
     if any(state == "STALE" for _, state, _ in rows):
-        lines += ["", f"STALE = running, but no event for over {stale_min} min. Check it with: nextrunner show <id>"]
+        lines += ["", f"STALE = running, but no event for over {stale_min} min. Check it with: minion-agents show <id>"]
     if any(state == "held" for _, state, _ in rows):
-        lines += ["", "held = waiting for approval. Let it run with: nextrunner ok <id>"]
+        lines += ["", "held = waiting for approval. Let it run with: minion-agents ok <id>"]
     return "\n".join(lines)
 
 

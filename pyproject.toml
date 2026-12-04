@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "nextrunner"
+name = "minion-agents"
 dynamic = ["version"]
 description = "A shared task board for a team of AI agents on one machine"
 readme = "README.md"
@@ -17,10 +17,10 @@ dependencies = [
 ]
 
 [project.scripts]
-nextrunner = "nextrunner.cli:main"
+minion-agents = "minion_agents.cli:main"
 
 [tool.hatch.version]
-path = "src/nextrunner/__init__.py"
+path = "src/minion_agents/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/nextrunner"]
+packages = ["src/minion_agents"]
