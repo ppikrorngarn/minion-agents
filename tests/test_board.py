@@ -167,11 +167,11 @@ class CancelTest(Base):
         time.sleep(0.05)
         for t in (ready, held, blocked, died):
             with self.subTest(t):
-                self.assertTrue(board.cancel(self.conn, t, by="wasin", reason="changed my mind"))
+                self.assertTrue(board.cancel(self.conn, t, by="you", reason="changed my mind"))
                 task = db.get(self.conn, t)
                 self.assertEqual((task["status"], task["claimed_by"], task["held"]), ("cancelled", None, 0))
                 self.assertEqual(view.shown_status(task), "cancelled")
-                self.assertIn(("wasin", "cancelled"), self.kinds(t))
+                self.assertIn(("you", "cancelled"), self.kinds(t))
         self.dispatch({"alpha": OK})  # nothing to run
         self.assertEqual({self.status(t) for t in (ready, held, blocked, died)}, {"cancelled"})
 
@@ -210,7 +210,7 @@ class CancelTest(Base):
         self.conn.execute("UPDATE tasks SET updated_at = updated_at - 7200 WHERE id = ?", (gone,))
         self.assertNotIn(gone, view.render_status(self.conn, width=200).split("latest:")[0])
         with env, contextlib.redirect_stdout(io.StringIO()) as out:
-            cli.main(["cancel", kept, "--reason", "nah", "--by", "wasin"])
+            cli.main(["cancel", kept, "--reason", "nah", "--by", "you"])
         self.assertEqual(self.status(kept), "cancelled")
         with env, self.assertRaises(SystemExit) as stop:
             cli.main(["cancel", kept])
@@ -484,10 +484,10 @@ class HoldTest(Base):
 
     def test_ok_lets_it_run_and_records_who_approved_what(self):
         t = board.add(self.conn, "post the message", "the exact text", to="alpha", hold=True)
-        self.assertTrue(board.approve(self.conn, t, by="wasin"))
+        self.assertTrue(board.approve(self.conn, t, by="you"))
         self.assertEqual(view.shown_status(db.get(self.conn, t)), "ready")
         approved = self.conn.execute("SELECT agent, text FROM events WHERE task_id = ? AND kind = 'approved'", (t,)).fetchone()
-        self.assertEqual(approved["agent"], "wasin")
+        self.assertEqual(approved["agent"], "you")
         self.assertEqual(approved["text"], f"brief {board.brief_hash(db.get(self.conn, t))}")
         self.dispatch({"alpha": OK})
         self.assertEqual(self.status(t), "done")
@@ -513,7 +513,7 @@ class HoldTest(Base):
             cli.main(["list"])
         self.assertIn("held", out.getvalue())
         with env, contextlib.redirect_stdout(io.StringIO()) as out:
-            cli.main(["ok", t, "--by", "wasin"])
+            cli.main(["ok", t, "--by", "you"])
         self.assertIn(f"approved {t}", out.getvalue())
         with env, self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             cli.main(["ok", t])  # not held any more
