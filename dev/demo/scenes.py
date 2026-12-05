@@ -49,6 +49,9 @@ SCENES = {
         ["keys", "j", 2.8], ["snap", "fanout-b"], ["keys", ESC, 1.2],
         ["keys", "a", 1.2], ["snap", "addform"], ["type", "Write a migration guide"], ["sleep", 0.8],
         ["keys", "\x13", 3.0], ["snap", "added"],
+        ["keys", "A", 2.6], ["snap", "agents"],
+        ["keys", "a", 1.4], ["snap", "agentform"], ["keys", "\t", 0.7], ["keys", ENTER, 1.3],
+        ["keys", "\x1b[B", 0.9], ["snap", "presets"], ["keys", ENTER, 1.4], ["keys", "\x13", 3.4], ["snap", "agentadded"],
     ]},
 }
 
