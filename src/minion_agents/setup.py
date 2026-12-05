@@ -112,6 +112,10 @@ def check_agents(agents):
                 problems += 1
         if spec.get("session") and not spec.get("cmd_resume"):
             add("warn", f"{name}: has a session pattern but no cmd_resume, so sessions are saved and never resumed")
+        for read, edit in (("cmd", "cmd_edit"), ("cmd_resume", "cmd_edit_resume")):
+            if spec.get(read) and spec.get(read) == spec.get(edit):
+                add("warn", f"{name}: {read} and {edit} are the same command, so a read-only task gets "
+                            f"what an edit task gets; give {read} the program's read-only flags")
         timeout = spec.get("timeout")
         if not problems:
             stdin = [key for key in COMMAND_KEYS if spec.get(key) and not any("{prompt}" in w for w in spec[key])]
