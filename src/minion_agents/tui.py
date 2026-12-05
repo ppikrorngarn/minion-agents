@@ -74,7 +74,10 @@ class AddScreen(ModalScreen):
                            value=bool(self.follows), compact=True, id="strict")
             yield Label("May")
             yield Select(LEVELS, value="r", allow_blank=False, compact=True, id="level")
-            if not self.follows:
+            if self.follows:
+                yield Label("Folder (empty: the earlier task's)")
+                yield Input(id="cwd", placeholder="needed to edit when the earlier task had none", compact=True)
+            else:
                 yield Label("Folder")
                 yield Input(os.getcwd(), compact=True, id="cwd")
             yield Label("Brief")
