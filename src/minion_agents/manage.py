@@ -135,6 +135,12 @@ def remove_agent(name):
     return [f"removed {name} from {path}"]
 
 
+def open_tasks(conn, name):
+    """The tasks still waiting for or running on this agent: rows with id and title, oldest first."""
+    return conn.execute("SELECT id, title FROM tasks WHERE assignee = ? AND status IN ('ready', 'running', 'blocked') "
+                        "ORDER BY created_at", (name,)).fetchall()
+
+
 def edit_agents():
     """Open agents.json in the person's editor, then check it. Returns (lines to print, number of errors)."""
     path = paths.agents_file()

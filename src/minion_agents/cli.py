@@ -18,7 +18,7 @@ from .config import ConfigError, load_config
 from .db import connect, get
 from .dispatcher import RUN_VAR, dispatch
 from .limits import COOLDOWN_MIN
-from .manage import add_agent, edit_agents, presets, remove_agent
+from .manage import add_agent, edit_agents, open_tasks, presets, remove_agent
 from .routing import agent_row, is_up, set_down, set_up
 from .setup import doctor, init
 from . import paths
@@ -326,8 +326,7 @@ def after_remove(name):
         conn = connect()
         try:
             set_up(conn, name)
-            rows = conn.execute("SELECT id, title FROM tasks WHERE assignee = ? AND status IN "
-                                "('ready', 'running', 'blocked') ORDER BY created_at", (name,)).fetchall()
+            rows = open_tasks(conn, name)
         finally:
             conn.close()
     except (sqlite3.Error, OSError) as err:
