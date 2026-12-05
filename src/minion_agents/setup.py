@@ -156,7 +156,7 @@ def doctor():
     if not path.exists():
         return [f"error: {path} does not exist; run: minion-agents init"], 1
     try:
-        agents = json.loads(path.read_text())
+        agents = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as err:
         return [f"error: {path} is not valid JSON: {err}"], 1
     results = check_agents(agents)
