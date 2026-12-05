@@ -6,6 +6,7 @@ closed; its output goes to the dispatch log (`minion-agents where` shows the pat
 import json
 import math
 import os
+import sqlite3
 import subprocess
 import time
 from collections import Counter
@@ -122,7 +123,7 @@ class AskScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="ask"):
-            yield Label(self.question)
+            yield Label(self.question, markup=False)  # the question may name an agent, and a name may hold [brackets]
             yield Input(self.default, id="answer")
 
     def on_mount(self):
@@ -260,9 +261,9 @@ class AgentsScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         with Vertical(id="agents-box"):
             yield Label("Agents", classes="heading")
-            yield Label(str(paths.agents_file()), classes="hint")
+            yield Label(str(paths.agents_file()), classes="hint", markup=False)
             yield OptionList(id="agent-list")
-            yield Label("", classes="hint", id="agents-problem")
+            yield Label("", classes="hint", id="agents-problem", markup=False)
             yield Label("a add · r remove · e edit the file in your editor · esc back", classes="hint")
 
     def on_mount(self):
@@ -271,17 +272,19 @@ class AgentsScreen(ModalScreen):
 
     def refill(self, select=None):
         """Read agents.json again and list its agents. A missing or bad file lists none and says why."""
-        agents, problem = {}, ""
-        if paths.agents_file().exists():
-            try:
+        agents, lines, problem = {}, [], ""
+        try:
+            if paths.agents_file().exists():
                 agents = load_config().agents
-            except ConfigError as err:
-                problem = str(err)
-        else:
-            problem = "no agents yet: press a to add one"
+                # Text, not str: a name is free text, and a str would be read as markup ([dev] hidden, [/] a crash).
+                lines = [Option(Text(agent_line(self.conn, name, spec)), id=name) for name, spec in agents.items()]
+            else:
+                problem = "no agents yet: press a to add one"
+        except (ConfigError, OSError, sqlite3.Error) as err:
+            agents, lines, problem = {}, [], str(err)
         options = self.query_one("#agent-list", OptionList)
         options.clear_options()
-        options.add_options([Option(agent_line(self.conn, name, spec), id=name) for name, spec in agents.items()])
+        options.add_options(lines)
         if agents:
             names = list(agents)
             options.highlighted = names.index(select) if select in names else 0
@@ -291,11 +294,15 @@ class AgentsScreen(ModalScreen):
         options = self.query_one("#agent-list", OptionList)
         return None if options.highlighted is None else options.get_option_at_index(options.highlighted).id
 
+    def say(self, text, **how):
+        """A toast with the text as it is: it may hold an agent's name or a path, which are not markup."""
+        self.notify(text, markup=False, **how)
+
     def may_change(self):
         """Changing the agents is a person's call, as on the command line: not from inside a dispatched run."""
         run = os.environ.get(RUN_VAR)
         if run:
-            self.notify(f"refused: changing the agents is a person's call, and this runs inside task {run}", severity="error")
+            self.say(f"refused: changing the agents is a person's call, and this runs inside task {run}", severity="error")
         return not run
 
     def action_add(self):
@@ -308,30 +315,46 @@ class AgentsScreen(ModalScreen):
             try:
                 lines = manage.add_agent(**answers)
             except (ValueError, OSError) as err:
-                self.notify(f"not added: {err}", severity="error", timeout=10)
+                self.say(f"not added: {err}", severity="error", timeout=10)
                 return
-            self.notify(lines[0], timeout=6)
+            self.say(lines[0], timeout=6)
             self.refill(select=answers["name"] or answers["preset"])
-        self.app.push_screen(AddAgentScreen(manage.presets()), finish)
+        try:
+            presets = manage.presets()
+        except (ValueError, OSError) as err:
+            self.say(f"could not read the presets: {err}", severity="error", timeout=10)
+            return
+        self.app.push_screen(AddAgentScreen(presets), finish)
 
     def action_remove(self):
         name = self.chosen()
         if not name or not self.may_change():
             return
-        waiting = len(manage.open_tasks(self.conn, name))
+        try:
+            waiting = len(manage.open_tasks(self.conn, name))
+        except sqlite3.Error:
+            waiting = 0  # the question goes without the count; the answer after the remove says if the board is unreadable
         note = f" {waiting} open task{'s' * (waiting != 1)} for it will wait." if waiting else ""
 
         def finish(answer):
             if (answer or "").lower() != "yes":
-                self.notify(f"{name} not removed")
+                self.say(f"{name} not removed")
                 return
             try:
                 lines = manage.remove_agent(name)
             except (ValueError, OSError) as err:
-                self.notify(f"not removed: {err}", severity="error", timeout=10)
+                self.say(f"not removed: {err}", severity="error", timeout=10)
                 return
-            set_up(self.conn, name)  # a rest row must not outlive its agent
-            self.notify(lines[0], timeout=6)
+            # agents.json is changed by now, so a board that cannot be read is a warning, as on the command line.
+            try:
+                set_up(self.conn, name)  # a rest row must not outlive its agent
+                left = manage.open_tasks(self.conn, name)
+            except sqlite3.Error as err:
+                self.say(f"{lines[0]}; could not check the board for its open tasks: {err}", severity="warning", timeout=10)
+            else:
+                ids = ", ".join(row["id"] for row in left[:5]) + (f" and {len(left) - 5} more" if len(left) > 5 else "")
+                self.say(lines[0] + (f"; {len(left)} open task{'s' * (len(left) != 1)} for it now wait{'s' * (len(left) == 1)}: {ids}"
+                                     if left else ""), timeout=12 if left else 6)
             self.refill()
         self.app.push_screen(AskScreen(f"Remove {name} from agents.json?{note} Type yes"), finish)
 
@@ -342,17 +365,17 @@ class AgentsScreen(ModalScreen):
             with self.app.suspend():  # hand the terminal to the editor, then take it back
                 lines, errors = manage.edit_agents()
         except SuspendNotSupported:
-            self.notify("this terminal cannot hand the screen to an editor; run: minion-agents agent edit",
+            self.say("this terminal cannot hand the screen to an editor; run: minion-agents agent edit",
                         severity="error", timeout=10)
             return
         except (ValueError, OSError) as err:
-            self.notify(str(err), severity="error", timeout=10)
+            self.say(str(err), severity="error", timeout=10)
             return
         if errors:
             found = "; ".join(line.split(None, 1)[1] for line in lines if line.lstrip().startswith("error"))
-            self.notify(f"{lines[-1]}: {found}", severity="error", timeout=15)
+            self.say(f"{lines[-1]}: {found}", severity="error", timeout=15)
         else:
-            self.notify(f"agents.json: {lines[-1]}", timeout=6)
+            self.say(f"agents.json: {lines[-1]}", timeout=6)
         self.refill(select=self.chosen())
 
 

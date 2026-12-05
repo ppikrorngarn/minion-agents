@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -522,6 +523,70 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
                     await pilot.press("e")
                     await pilot.pause()
                 self.assertEqual(notify.call_args.args[0], "agents.json: all good")
+
+    async def test_a_name_with_brackets_is_shown_as_typed_and_can_be_removed(self):
+        # A str would be read as markup: [dev] vanishes from the line, and [/] ends the whole UI.
+        for name in ("bot[dev]", "x[/]"):
+            manage.add_agent(name, cmd="bot run")
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            options = await self.open_agents(pilot, app)
+            shown = [str(options.get_option_at_index(i).prompt).split()[0] for i in range(options.option_count)]
+            self.assertEqual(shown[-2:], ["bot[dev]", "x[/]"])
+            options.highlighted = options.option_count - 1
+            await pilot.press("r")
+            await until(pilot, lambda: isinstance(app.screen, tui.AskScreen))
+            await pilot.press(*"yes", "enter")
+            await until(pilot, lambda: isinstance(app.screen, tui.AgentsScreen))
+            await pilot.pause()
+        self.assertNotIn("x[/]", self.agents_file())
+        self.assertIn("bot[dev]", self.agents_file())
+
+    async def test_a_bad_agents_file_opens_with_the_problem_and_nothing_to_remove(self):
+        (Path(self.tmp.name) / "agents.json").write_text('{"alpha": {"cmd": ["x"], "parallel": "2"}}')
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            options = await self.open_agents(pilot, app)
+            self.assertEqual(options.option_count, 0)
+            self.assertIn("parallel must be a whole number", text_of(app.screen.query_one("#agents-problem")))
+            await pilot.press("r")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, tui.AgentsScreen)
+
+    async def test_e_without_an_editor_says_what_to_set(self):
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.open_agents(pilot, app)
+            env = {k: v for k, v in os.environ.items() if k not in ("VISUAL", "EDITOR")}
+            with mock.patch.object(tui.AgentsScreen, "notify") as notify, mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(tui.BoardApp, "suspend", return_value=contextlib.nullcontext()):
+                await pilot.press("e")
+                await pilot.pause()
+            self.assertIn("$EDITOR", notify.call_args.args[0])
+
+    async def test_after_a_remove_the_open_tasks_are_named_and_an_unreadable_board_is_a_warning(self):
+        waiting = board.add(self.conn, "still for alpha", to="alpha")
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.open_agents(pilot, app)
+            with mock.patch.object(tui.AgentsScreen, "notify") as notify:
+                await pilot.press("r")
+                await until(pilot, lambda: isinstance(app.screen, tui.AskScreen))
+                await pilot.press(*"yes", "enter")
+                await until(pilot, lambda: isinstance(app.screen, tui.AgentsScreen))
+                await pilot.pause()
+                self.assertIn("removed alpha", notify.call_args.args[0])
+                self.assertIn(waiting, notify.call_args.args[0])
+                with mock.patch.object(tui, "set_up", side_effect=sqlite3.OperationalError("database is locked")):
+                    manage.add_agent("gamma", cmd="gamma run")
+                    app.screen.refill(select="gamma")
+                    await pilot.press("r")
+                    await until(pilot, lambda: isinstance(app.screen, tui.AskScreen))
+                    await pilot.press(*"yes", "enter")
+                    await until(pilot, lambda: isinstance(app.screen, tui.AgentsScreen))
+                    await pilot.pause()
+                self.assertIn("could not check the board", notify.call_args.args[0])
+        self.assertNotIn("gamma", self.agents_file())
 
     async def test_inside_a_dispatched_run_the_agents_cannot_be_changed(self):
         before = (Path(self.tmp.name) / "agents.json").read_text()
