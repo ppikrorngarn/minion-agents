@@ -310,3 +310,20 @@ class DoctorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DoctorWarningTest(unittest.TestCase):
+    def warnings(self, agents):
+        return [text for level, text in setup.check_agents(agents) if level == "warn"]
+
+    def test_the_same_command_for_read_and_edit_is_flagged(self):
+        same = [PY, "{prompt}"]
+        warned = self.warnings({"a": {"cmd": same, "cmd_edit": same}})
+        self.assertTrue(any("cmd and cmd_edit are the same command" in w for w in warned), warned)
+        self.assertFalse(self.warnings({"a": {"cmd": same, "cmd_edit": [PY, "--write", "{prompt}"]}}))
+
+    def test_the_same_resume_command_for_both_levels_is_flagged(self):
+        resume = [PY, "{session}", "{prompt}"]
+        warned = self.warnings({"a": {"cmd": [PY, "{prompt}"], "cmd_edit": [PY, "-w", "{prompt}"], "session": "id=(\\w+)",
+                                      "cmd_resume": resume, "cmd_edit_resume": resume}})
+        self.assertTrue(any("cmd_resume and cmd_edit_resume" in w for w in warned), warned)
