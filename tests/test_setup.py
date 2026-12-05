@@ -143,8 +143,18 @@ class DoctorTest(unittest.TestCase):
                 found = self.errors({"a": {"cmd": [PY, "{prompt}"], "cwd": relative}})
                 self.assertEqual(len(found), 1)
                 self.assertIn("full path or start with ~", found[0])
-        missing = self.levels({"a": {"cmd": [PY, "{prompt}"], "cwd": "/no/such/folder/here"}})
-        self.assertIn(("warn", "a: cwd /no/such/folder/here is not a folder on this machine"), missing)
+        gone = os.path.join(os.path.abspath(os.sep), "no", "such", "folder", "here")  # with its drive on Windows
+        missing = self.levels({"a": {"cmd": [PY, "{prompt}"], "cwd": gone}})
+        self.assertIn(("warn", f"a: cwd {gone} is not a folder on this machine"), missing)
+
+    def test_on_windows_a_full_path_names_its_drive(self):
+        import ntpath
+        with mock.patch.object(config, "os", mock.Mock(path=ntpath)) as fake:
+            fake.name = "nt"
+            self.assertTrue(config.full_path("C:\\notes"))
+            for moves in ("\\notes", "/notes", "C:notes", "notes"):
+                with self.subTest(cwd=moves):
+                    self.assertFalse(config.full_path(moves))
 
     def test_needs_cwd_is_true_or_false_and_not_with_cwd(self):
         strict = {"a": {"cmd": [PY, "{prompt}"], "needs_cwd": True}}
