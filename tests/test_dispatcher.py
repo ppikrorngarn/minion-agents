@@ -13,6 +13,35 @@ from minion_agents import agents, board, cli, config, db, dispatcher, forms, lim
 from tests.support import BROKEN, ECHO, LIMITED, OK, PY, Base
 
 
+class StartFolderTest(Base):
+    """An agent's "cwd" is where it starts when a read task names no folder."""
+    WHERE = {"cmd": [PY, "-c", "import os; print(os.path.realpath(os.getcwd()))"]}
+
+    def run_one(self, spec, **task):
+        t = board.add(self.conn, "where am I", **task)
+        self.dispatch({"a": spec})
+        return db.get(self.conn, t)["result"]
+
+    def test_a_read_task_with_no_folder_starts_in_the_agents(self):
+        usual = os.path.realpath(self.tmp.name)
+        self.assertEqual(self.run_one({**self.WHERE, "cwd": usual}), usual)
+
+    def test_the_tasks_own_folder_wins(self):
+        own = Path(self.tmp.name) / "own"
+        own.mkdir()
+        self.assertEqual(self.run_one({**self.WHERE, "cwd": self.tmp.name}, cwd=str(own)), os.path.realpath(own))
+
+    def test_without_one_the_agent_starts_in_the_boards_folder(self):
+        self.assertEqual(self.run_one(self.WHERE), os.path.realpath(db.board_dir(self.conn)))
+
+    def test_it_never_applies_to_an_edit_task_and_home_is_expanded(self):
+        spec, here = {"cmd": [PY], "cwd": "~/somewhere"}, "/the/board"
+        self.assertEqual(dispatcher.start_folder({"cwd": None, "edit": 1}, spec, here), here)
+        self.assertEqual(dispatcher.start_folder({"cwd": None, "edit": 0}, spec, here),
+                         os.path.abspath(os.path.expanduser("~/somewhere")))
+        self.assertEqual(dispatcher.start_folder({"cwd": "/task", "edit": 1}, spec, here), "/task")
+
+
 class DispatchTest(Base):
     def test_reply_is_recorded_word_for_word(self):
         t = board.add(self.conn, "say something")

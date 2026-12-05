@@ -421,6 +421,8 @@ minion-agents agents --expanded                    # every agent with the comman
   the same way. `doctor` warns when the read and edit commands of an agent are the
   same command, because then a read-only task is not limited at all.
 - `agent add --force` replaces an agent of the same name, in place.
+- `agent add --cwd DIR` sets the folder the agent starts in when a read task
+  names none (the `cwd` key, below).
 - `agent remove` refuses to take out the last agent. Tasks still assigned to a
   removed agent wait, as in "Lanes" above; it names them so you can cancel or
   take them.
@@ -503,6 +505,11 @@ Optional keys:
 
 - `parallel`: how many tasks this agent may run at once (default 1); a whole
   number of 1 or more.
+- `cwd`: the folder this agent starts in for a read task that names none, for
+  example `"cwd": "~/notes"`. A task's own `--cwd` always wins. Without it the
+  agent starts in the board's folder. It never applies to an edit task: an
+  edit task with no folder of its own still starts in the board's folder, so
+  a default cannot widen what an edit task may change.
 - `usage`: `{label: pattern}`; see "What a run printed".
 - `timeout`: seconds one run of this agent may take. It replaces
   `dispatch --timeout` for this agent, and the claim lasts a minute longer

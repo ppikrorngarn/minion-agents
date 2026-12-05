@@ -73,7 +73,7 @@ def command_words(text, stdin=False):
     return words
 
 
-def add_agent(name, preset=None, cmd=None, cmd_edit=None, stdin=False, force=False):
+def add_agent(name, preset=None, cmd=None, cmd_edit=None, stdin=False, force=False, cwd=None):
     """Add one agent to agents.json, after the ones already there. Returns lines to print. Raises ValueError.
 
     Give a preset, or cmd (and cmd_edit to let it take edit tasks). The other agents are left
@@ -103,12 +103,14 @@ def add_agent(name, preset=None, cmd=None, cmd_edit=None, stdin=False, force=Fal
                 raise ValueError(f"{LISTS}.{list_name} is already in agents.json with other words, and the "
                                  f"{preset} preset needs its own; rename yours, or add the agent by hand")
             lists[list_name] = words
-        spec = known[preset]["agent"]
+        spec = dict(known[preset]["agent"])
     else:
         spec = {"cmd": command_words(cmd, stdin)}
         if cmd_edit:
             spec["cmd_edit"] = command_words(cmd_edit, stdin)
         spec["reply"] = "stdout"
+    if cwd:
+        spec["cwd"] = cwd  # as typed: ~ is expanded when a task starts, so the file works for whoever reads it
     replaced = name in raw
     raw[name] = spec
     path = write_raw(raw, before)

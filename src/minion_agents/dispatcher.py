@@ -21,6 +21,19 @@ from .runner import build_prompt, command_and_session, commit_changes, git_snaps
 RUN_VAR = "MINION_AGENTS_RUN"
 
 
+def start_folder(task, spec, board):
+    """The folder an agent starts in for this task: the task's own, else the agent's "cwd", else the board's.
+
+    The agent's "cwd" is for read tasks only. An edit task with no folder of its own is not sent to
+    the agent's usual folder, so a default can never widen what an edit task may change.
+    """
+    if task["cwd"]:
+        return task["cwd"]
+    if spec.get("cwd") and not task["edit"]:
+        return os.path.abspath(os.path.expanduser(spec["cwd"]))
+    return str(board)
+
+
 def self_command():
     """The command that starts this program again: the bundled app itself, or python -m minion_agents."""
     return [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "minion_agents"]
@@ -93,7 +106,8 @@ class Pass:
     def start(self, task, agent):
         """Claim a task for `agent` and submit its run. True when a run started, False when the claim was lost."""
         conn, task_id = self.conn, task["id"]
-        spec, cwd = self.agents[agent], task["cwd"] or str(self.board)
+        spec = self.agents[agent]
+        cwd = start_folder(task, spec, self.board)
         limit = spec.get("timeout", self.timeout)
         token = claim(conn, task_id, agent, ttl=limit + 60, steal=True)
         if not token:

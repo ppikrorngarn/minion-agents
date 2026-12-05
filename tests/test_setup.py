@@ -131,6 +131,16 @@ class DoctorTest(unittest.TestCase):
         self.assertTrue(errors)
         self.assertTrue(all("cannot find the program" in e for e in errors), errors)
 
+    def test_cwd_must_be_a_folder_name_and_a_missing_one_is_a_warning(self):
+        home = {"a": {"cmd": [PY, "{prompt}"], "cwd": "~"}}
+        self.assertEqual(self.errors(home), [])
+        self.assertIn(("ok", "a: read only, parallel 1, starts in ~"), self.levels(home))
+        for bad in ("", " ", 3, None):
+            with self.subTest(cwd=bad):
+                self.assertEqual(len(self.errors({"a": {"cmd": [PY, "{prompt}"], "cwd": bad}})), 1)
+        missing = self.levels({"a": {"cmd": [PY, "{prompt}"], "cwd": "/no/such/folder/here"}})
+        self.assertIn(("warn", "a: cwd /no/such/folder/here is not a folder on this machine"), missing)
+
     def test_timeout_must_be_a_positive_number(self):
         ok = {"a": {"cmd": [PY, "{prompt}"], "timeout": 1800}}
         self.assertEqual(self.errors(ok), [])
