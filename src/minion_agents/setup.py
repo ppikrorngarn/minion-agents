@@ -134,12 +134,15 @@ def check_agents(agents):
             if spec.get(read) and spec.get(read) == spec.get(edit):
                 add("warn", f"{name}: {read} and {edit} are the same command, so a read-only task gets "
                             f"what an edit task gets; give {read} the program's read-only flags")
+        if spec.get("cwd") and not Path(spec["cwd"]).expanduser().is_dir():
+            add("warn", f"{name}: cwd {spec['cwd']} is not a folder on this machine")
         timeout = spec.get("timeout")
         if not problems:
             stdin = [key for key in COMMAND_KEYS if spec.get(key) and not any("{prompt}" in w for w in spec[key])]
             add("ok", f"{name}: {'read and edit' if spec.get('cmd_edit') else 'read only'}, "
                       f"parallel {spec.get('parallel', 1)}"
                       f"{f', timeout {timeout:g}s' if timeout is not None else ''}"
+                      f"{', starts in ' + spec['cwd'] if spec.get('cwd') else ''}"
                       f"{f', prompt on stdin for {chr(44).join(stdin)}' if stdin else ''}")
     if not shutil.which("git"):
         add("warn", "git is not on PATH, so --commit tasks will be skipped")

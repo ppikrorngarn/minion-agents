@@ -143,6 +143,8 @@ def build_parser():
     ap.add_argument("--cmd-edit", dest="command_edit", metavar="'COMMAND'", help="with --cmd: the command for --edit tasks; leave it out and the agent never gets one")
     ap.add_argument("--stdin", action="store_true",
                     help="with --cmd: the program reads the task from standard input, so no {prompt} word is added")
+    ap.add_argument("--cwd", metavar="DIR", help="the folder the agent starts in for a read task that names none "
+                                                 "(default: the board's folder)")
     ap.add_argument("--force", action="store_true", help="replace an agent of the same name")
     ap = act.add_parser("remove", help="take one agent out of agents.json; its open tasks are listed")
     ap.add_argument("name")
@@ -298,7 +300,7 @@ def cmd_agent(a):
         elif a.action == "add":
             if (a.command_edit or a.stdin) and not a.command:
                 sys.exit("refused: --cmd-edit and --stdin go with --cmd")
-            print("\n".join(add_agent(a.name, a.preset, a.command, a.command_edit, a.stdin, a.force)))
+            print("\n".join(add_agent(a.name, a.preset, a.command, a.command_edit, a.stdin, a.force, a.cwd)))
         elif a.action == "remove":
             print("\n".join(remove_agent(a.name)))
             after_remove(a.name)

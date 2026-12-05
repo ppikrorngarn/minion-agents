@@ -98,6 +98,15 @@ class AddTest(Home):
         manage.remove_agent("two")
         self.assertEqual(self.file(), {**settings, "one": {"cmd": ["one", "@l", "{prompt}"]}})
 
+    def test_cwd_is_kept_as_typed_for_a_command_and_for_a_preset(self):
+        manage.add_agent("bot", cmd="bot run", cwd="~/notes")
+        manage.add_agent("helper", preset="codex", cwd="~/code")
+        self.assertEqual(self.file()["bot"]["cwd"], "~/notes")
+        self.assertEqual(self.file()["helper"]["cwd"], "~/code")
+        self.assertNotIn("cwd", manage.presets()["codex"]["agent"])  # the shipped preset is not changed by using it
+        code, out, _ = self.run_cli("agent", "add", "third", "--cmd", "third run", "--cwd", "~/notes")
+        self.assertEqual((code, self.file()["third"]["cwd"]), (0, "~/notes"))
+
     def test_stdin_adds_no_prompt_word(self):
         manage.add_agent("bot", cmd="bot run", stdin=True)
         self.assertEqual(self.file()["bot"]["cmd"], ["bot", "run"])

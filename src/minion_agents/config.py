@@ -115,6 +115,8 @@ def agent_problems(name, spec):
     parallel = spec.get("parallel", 1)
     if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
         found.append(f"{name}: parallel must be a whole number of 1 or more, not {parallel!r}")
+    if "cwd" in spec and not (isinstance(spec["cwd"], str) and spec["cwd"].strip()):
+        found.append(f"{name}: cwd must be a folder, not {spec['cwd']!r}")
     timeout = spec.get("timeout")
     if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
         found.append(f"{name}: timeout must be a number of seconds above 0, not {timeout!r}")
