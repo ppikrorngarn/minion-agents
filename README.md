@@ -45,6 +45,7 @@ To work on minion-agents itself: clone it, then `uv tool install -e .` gives you
 ```bash
 minion-agents where                           # which files it uses; see "Where the files live"
 minion-agents init                            # writes a starter agents.json; edit it (or: minion-agents init --agent mybot='mybot run')
+minion-agents agent add --preset codex        # or add a ready-made agent; `minion-agents agent presets` lists them
 minion-agents doctor                          # checks that every agent's program exists and the settings make sense
 minion-agents add "Summarise the open issues" --body "Details here"
 minion-agents add "Review the change" --body-file brief.md      # a long brief from a file (or - for stdin)
@@ -380,6 +381,52 @@ count against it. To keep tasks moving, keep the Mac awake (for
 example `caffeinate -s` on power) or accept that work waits until wake.
 The template runs only while you are logged in.
 
+## Adding, removing and changing agents
+
+Everything about an agent lives in `agents.json` (next section). These commands change
+that file for you, one agent at a time, and leave the others as they are:
+
+```bash
+minion-agents agent presets                        # the ready-made agents
+minion-agents agent add --preset codex             # add one, named after its preset
+minion-agents agent add reviewer --preset claude   # or under a name of your own
+minion-agents agent add mybot --cmd 'mybot run --read-only' --cmd-edit 'mybot run --write'
+minion-agents agent remove mybot                   # lists the open tasks that were for it
+minion-agents agent edit                           # opens agents.json in $VISUAL or $EDITOR, then runs doctor
+minion-agents agents --expanded                    # every agent with the commands it will run
+```
+
+- **Presets** are entries for real programs, with the most restrictive flags the
+  program has for read tasks and a second command for edit tasks:
+
+  | Preset | Program | What limits it |
+  |---|---|---|
+  | `codex` | OpenAI Codex CLI | its sandbox: `read-only`, or `workspace-write` for edit tasks. The preset does not make the board's folder writable, so the agent usually cannot leave notes from inside a run |
+  | `claude` | Claude Code | tool lists: what it may use, and what it may never use |
+  | `opencode` | OpenCode | its permission settings, passed through `env` (not on Windows) |
+
+  A preset is a starting point. Read what it wrote with `agents --expanded`, and
+  check it against the version of the program you have: these programs change
+  their flags.
+- **Your own program**: `--cmd` is the command for read-only tasks. `{prompt}` is
+  added as its last word unless the command has one, or you pass `--stdin` for a
+  program that reads the task from standard input. Leave out `--cmd-edit` and the
+  agent never gets an edit task.
+- **Order** is failover order, and a new agent goes last. Move it with `agent edit`.
+- `agent add` and `agent remove` write the whole file again with two-space
+  indentation. Values and key order stay; your own line layout does not.
+- **Permissions** are the flags inside each command, so changing what an agent may
+  do is an edit of `cmd` (read tasks) or `cmd_edit` (edit tasks): `agent edit`,
+  then `doctor`. If the agent has `cmd_resume` and `cmd_edit_resume`, change those
+  the same way. `doctor` warns when the read and edit commands of an agent are the
+  same command, because then a read-only task is not limited at all.
+- `agent add --force` replaces an agent of the same name, in place.
+- `agent remove` refuses to take out the last agent. Tasks still assigned to a
+  removed agent wait, as in "Lanes" above; it names them so you can cancel or
+  take them.
+
+An agent inside a dispatched run may not use `minion-agents agent`.
+
 ## agents.json
 
 Key order is the failover order. `minion-agents dispatch`, the UI and `minion-agents doctor`
@@ -427,7 +474,10 @@ another list. `minion-agents doctor` names a `@word` that has no list, and
 
 Placeholders: `{prompt}` is the task text, `{cwd}` the task's folder,
 `{out}` a temporary file path, `{board}` the folder holding the board file
-(an agent needs write access there to leave notes).
+(an agent needs write access there to leave notes). Think before you give it:
+with `--home`, `MINION_AGENTS_HOME` or the macOS default, that folder also holds
+`agents.json`, so an agent that may write there may rewrite what every agent is
+allowed to do. The presets do not give it.
 
 A command with no `{prompt}` word gets the task text on standard input
 instead. Prefer that when the program reads its prompt from stdin: a prompt
