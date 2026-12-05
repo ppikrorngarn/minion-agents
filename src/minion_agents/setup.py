@@ -60,10 +60,27 @@ def init(agent_args=(), force=False):
 
 def _check_command(where, command):
     """The machine part of checking one command: its program must be runnable here. Returns the problem, or None."""
-    program = command[0]
-    if not (shutil.which(program) or (Path(program).is_file() and Path(program).stat().st_mode & 0o111)):
-        return f"{where}: cannot find the program {program!r} on PATH"
+    programs = [command[0]]
+    if Path(command[0]).name == "env":
+        programs += _started_by_env(command[1:])  # the program env starts must be here too
+    for program in programs:
+        if not (shutil.which(program) or (Path(program).is_file() and Path(program).stat().st_mode & 0o111)):
+            return f"{where}: cannot find the program {program!r} on PATH"
     return None
+
+
+def _started_by_env(words):
+    """The program in `env [options] [NAME=value ...] program ...`, as a list of one, or [] when there is none.
+
+    Words after the program are the program's own, so the search stops at it. -u, -C and -S take a value.
+    """
+    words = iter(words)
+    for word in words:
+        if word in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
+            next(words, None)
+        elif not word.startswith("-") and "=" not in word:
+            return [word]
+    return []
 
 
 def check_agents(agents):
