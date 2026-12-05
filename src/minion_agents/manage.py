@@ -73,7 +73,7 @@ def command_words(text, stdin=False):
     return words
 
 
-def add_agent(name, preset=None, cmd=None, cmd_edit=None, stdin=False, force=False, cwd=None):
+def add_agent(name, preset=None, cmd=None, cmd_edit=None, stdin=False, force=False, cwd=None, needs_cwd=False):
     """Add one agent to agents.json, after the ones already there. Returns lines to print. Raises ValueError.
 
     Give a preset, or cmd (and cmd_edit to let it take edit tasks). The other agents are left
@@ -111,6 +111,8 @@ def add_agent(name, preset=None, cmd=None, cmd_edit=None, stdin=False, force=Fal
         spec["reply"] = "stdout"
     if cwd:
         spec["cwd"] = cwd  # as typed: ~ is expanded when a task starts, so the file works for whoever reads it
+    if needs_cwd:
+        spec["needs_cwd"] = True
     replaced = name in raw
     raw[name] = spec
     path = write_raw(raw, before)

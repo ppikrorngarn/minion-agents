@@ -143,6 +143,7 @@ def check_agents(agents):
                       f"parallel {spec.get('parallel', 1)}"
                       f"{f', timeout {timeout:g}s' if timeout is not None else ''}"
                       f"{', starts in ' + spec['cwd'] if spec.get('cwd') else ''}"
+                      f"{', only tasks with a folder' if spec.get('needs_cwd') else ''}"
                       f"{f', prompt on stdin for {chr(44).join(stdin)}' if stdin else ''}")
     if not shutil.which("git"):
         add("warn", "git is not on PATH, so --commit tasks will be skipped")

@@ -107,6 +107,13 @@ class AddTest(Home):
         code, out, _ = self.run_cli("agent", "add", "third", "--cmd", "third run", "--cwd", "~/notes")
         self.assertEqual((code, self.file()["third"]["cwd"]), (0, "~/notes"))
 
+    def test_needs_cwd_is_written_and_refused_together_with_cwd(self):
+        code, _, _ = self.run_cli("agent", "add", "bot", "--cmd", "bot run", "--needs-cwd")
+        self.assertEqual((code, self.file()["bot"]["needs_cwd"]), (0, True))
+        code, _, _ = self.run_cli("agent", "add", "other", "--cmd", "bot run", "--needs-cwd", "--cwd", "~")
+        self.assertIn("do not go together", code)
+        self.assertNotIn("other", self.file())
+
     def test_stdin_adds_no_prompt_word(self):
         manage.add_agent("bot", cmd="bot run", stdin=True)
         self.assertEqual(self.file()["bot"]["cmd"], ["bot", "run"])

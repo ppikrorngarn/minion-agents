@@ -21,8 +21,9 @@ def add_from_answers(conn, answers, follows=None):
     strict = bool(answers.get("strict"))
     cwd = answers.get("cwd", "").strip() or None
     try:
-        roots = load_config().roots if paths.agents_file().exists() else []  # no file yet: any folder goes
-        cwd = check_new_task(conn, to, strict, cwd, level in ("e", "c"), level == "c", follows, roots)
+        cfg = load_config() if paths.agents_file().exists() else None  # no file yet: any folder goes
+        roots, agents = (cfg.roots, cfg.agents) if cfg else ([], {})
+        cwd = check_new_task(conn, to, strict, cwd, level in ("e", "c"), level == "c", follows, roots, agents)
     except ValueError as err:  # also ConfigError: a bad agents.json cancels the form, not the UI
         return None, f"cancelled: {err}"
     if cwd and not os.path.isdir(cwd):

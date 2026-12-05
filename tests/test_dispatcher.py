@@ -42,6 +42,45 @@ class StartFolderTest(Base):
         self.assertEqual(dispatcher.start_folder({"cwd": "/task", "edit": 1}, spec, here), "/task")
 
 
+class NeedsFolderTest(Base):
+    """An agent with "needs_cwd" never starts for a task that has no folder of its own."""
+    STRICT = {**OK, "needs_cwd": True}
+
+    def test_a_task_for_anyone_skips_it_and_goes_to_the_next_agent(self):
+        t = board.add(self.conn, "no folder")
+        self.dispatch({"strict": self.STRICT, "easy": OK})
+        self.assertEqual(db.get(self.conn, t)["claimed_by"], "easy")
+
+    def test_with_a_folder_it_takes_the_task(self):
+        t = board.add(self.conn, "has a folder", cwd=self.tmp.name)
+        self.dispatch({"strict": self.STRICT, "easy": OK})
+        self.assertEqual(db.get(self.conn, t)["claimed_by"], "strict")
+
+    def test_a_task_only_it_may_take_is_blocked_with_the_reason(self):
+        for task in ({"to": "strict", "strict": True}, {}):
+            with self.subTest(task):
+                t = board.add(self.conn, "no folder", **task)
+                self.dispatch({"strict": self.STRICT})
+                self.assertEqual(self.status(t), "blocked")
+                self.assertIn(("dispatcher", "blocked"), self.kinds(t))
+                reason = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'blocked'", (t,)).fetchone()
+                self.assertIn("needs a folder", reason["text"])
+
+    def test_add_refuses_it_in_both_front_ends_and_for_each_agent_of_a_fan_out(self):
+        agents_file = Path(self.tmp.name) / "agents.json"
+        agents_file.write_text(json.dumps({"strict": self.STRICT, "easy": OK}))
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path, "MINION_AGENTS_AGENTS": str(agents_file)}):
+            for argv in (["add", "x", "--to", "strict"], ["add", "x", "--to", "easy", "--to", "strict"]):
+                with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+                    cli.main(argv)
+                self.assertIn("strict only takes a task with a folder", str(stop.exception))
+            self.assertEqual(forms.add_from_answers(self.conn, {"title": "x", "to": "strict"})[0], None)
+            with contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["add", "x", "--to", "strict", "--cwd", self.tmp.name])
+                cli.main(["add", "x", "--to", "easy"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 2)
+
+
 class DispatchTest(Base):
     def test_reply_is_recorded_word_for_word(self):
         t = board.add(self.conn, "say something")

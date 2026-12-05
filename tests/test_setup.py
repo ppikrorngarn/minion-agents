@@ -141,6 +141,14 @@ class DoctorTest(unittest.TestCase):
         missing = self.levels({"a": {"cmd": [PY, "{prompt}"], "cwd": "/no/such/folder/here"}})
         self.assertIn(("warn", "a: cwd /no/such/folder/here is not a folder on this machine"), missing)
 
+    def test_needs_cwd_is_true_or_false_and_not_with_cwd(self):
+        strict = {"a": {"cmd": [PY, "{prompt}"], "needs_cwd": True}}
+        self.assertEqual(self.errors(strict), [])
+        self.assertIn(("ok", "a: read only, parallel 1, only tasks with a folder"), self.levels(strict))
+        self.assertEqual(self.errors({"a": {"cmd": [PY, "{prompt}"], "needs_cwd": False, "cwd": "~"}}), [])
+        self.assertEqual(len(self.errors({"a": {"cmd": [PY, "{prompt}"], "needs_cwd": "yes"}})), 1)
+        self.assertEqual(len(self.errors({"a": {"cmd": [PY, "{prompt}"], "needs_cwd": True, "cwd": "~"}})), 1)
+
     def test_timeout_must_be_a_positive_number(self):
         ok = {"a": {"cmd": [PY, "{prompt}"], "timeout": 1800}}
         self.assertEqual(self.errors(ok), [])
