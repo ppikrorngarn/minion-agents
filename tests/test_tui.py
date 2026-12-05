@@ -425,6 +425,16 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIsInstance(app.screen, tui.AgentsScreen)
             self.assertEqual(app.query_one(DataTable).row_count, 2)  # the board's own table is untouched
 
+    async def test_a_long_agents_file_path_wraps_instead_of_being_cut(self):
+        long = Path(self.tmp.name) / ("a long folder name " * 4).strip() / "Application Support" / "agents.json"
+        app = self.app()
+        with mock.patch.object(tui.paths, "agents_file", return_value=long):
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self.open_agents(pilot, app)
+                shown = app.screen.query("#agents-box .hint").first()
+                self.assertGreater(len(str(long)), shown.size.width)   # it cannot fit on one line
+                self.assertGreaterEqual(shown.size.height, 2)           # so it takes a second one
+
     async def test_add_an_agent_with_a_command_and_a_folder_rule(self):
         app = self.app()
         async with app.run_test(size=(120, 50)) as pilot:

@@ -250,7 +250,7 @@ class AgentsScreen(ModalScreen):
     AgentsScreen { align: center middle; background: $background 60%; }
     #agents-box { width: 90; height: auto; max-height: 80%; border: round $accent; background: $surface; padding: 1 2; }
     #agents-box .heading { text-style: bold; color: $accent; }
-    #agents-box .hint { margin-top: 1; color: $text-muted; }
+    #agents-box .hint { margin-top: 1; color: $text-muted; width: 100%; }  /* full width, so a long path wraps */
     #agent-list { height: auto; max-height: 20; margin-top: 1; }
     """
 
