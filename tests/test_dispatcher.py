@@ -81,6 +81,37 @@ class NeedsFolderTest(Base):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 2)
 
 
+class FollowUpFolderTest(Base):
+    """A follow-up's folder and agent, checked when it is added."""
+    def earlier(self, agent="bot", **task):
+        t = board.add(self.conn, "read it", to=agent, **task)
+        self.assertTrue(board.claim(self.conn, t, agent))
+        return t
+
+    def test_an_edit_follow_up_to_a_task_with_no_folder_must_name_one(self):
+        # The earlier run may have been in the agent's usual folder; the edit run would be in the board's.
+        t = self.earlier()
+        for level in ({"edit": True}, {"commit": True}):
+            with self.subTest(level), self.assertRaises(ValueError) as refused:
+                board.check_new_task(self.conn, follows=t, **level)
+            self.assertIn("needs a folder", str(refused.exception))
+        self.assertEqual(board.check_new_task(self.conn, follows=t, edit=True, cwd=self.tmp.name),
+                         os.path.abspath(self.tmp.name))
+        self.assertIsNone(board.check_new_task(self.conn, follows=t))  # a read follow-up needs none
+
+    def test_an_edit_follow_up_inherits_the_earlier_folder(self):
+        t = self.earlier(cwd=self.tmp.name)
+        self.assertEqual(board.check_new_task(self.conn, follows=t, edit=True), self.tmp.name)
+
+    def test_a_follow_up_to_an_agent_that_needs_a_folder_is_checked_without_naming_it(self):
+        strict = {"bot": {**OK, "needs_cwd": True}}
+        with self.assertRaises(ValueError) as refused:
+            board.check_new_task(self.conn, follows=self.earlier(), agents=strict)
+        self.assertIn("bot only takes a task with a folder", str(refused.exception))
+        with_folder = self.earlier(cwd=self.tmp.name)
+        self.assertEqual(board.check_new_task(self.conn, follows=with_folder, agents=strict), self.tmp.name)
+
+
 class DispatchTest(Base):
     def test_reply_is_recorded_word_for_word(self):
         t = board.add(self.conn, "say something")
