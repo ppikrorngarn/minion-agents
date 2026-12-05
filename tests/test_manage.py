@@ -204,6 +204,11 @@ class PresetTest(Home):
         allowed = [pattern for pattern, action in settings["permission"]["bash"].items() if action == "allow"]
         self.assertFalse([p for p in allowed if p.split()[0].rstrip("*") in ("find", "xargs", "sh", "bash", "env", "rg", "awk", "sed")], allowed)
 
+    def test_the_opencode_read_list_refuses_a_command_that_writes_a_file(self):
+        """`cat a > b` matches the allowed `cat *`. OpenCode takes the last rule that matches, so these come last."""
+        rules = json.loads(manage.presets()["opencode"]["agent"]["cmd"][1].format().partition("=")[2])["permission"]["bash"]
+        self.assertEqual(list(rules.items())[-2:], [("*>*", "deny"), ("*--output*", "deny")])
+
     def test_codex_sets_the_sandbox_before_resume(self):
         """A resumed session keeps what it saved unless the sandbox is given before `resume`."""
         spec = manage.presets()["codex"]["agent"]
