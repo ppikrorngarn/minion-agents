@@ -182,7 +182,7 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   (`@PATH` takes the value from a file). `add` refuses a brief that still
   has a `{PLACEHOLDER}`, so a template is never sent half filled.
 - **Edit needs a folder.** `--edit` and `--commit` are refused without
-  `--cwd` (or `--follow`, which inherits one): an agent that may change
+  `--cwd` (or `--follow` of a task that has one, which it inherits): an agent that may change
   files must be told where. The folder is stored with `~` expanded and
   made absolute, so a relative `--cwd` means the folder you typed it in,
   not the one the dispatcher later runs in.
@@ -475,7 +475,7 @@ may use, is written once as a named list and used by name:
 another list. `minion-agents doctor` names a `@word` that has no list, and
 `minion-agents agents --expanded` prints every command with the lists filled in.
 
-Placeholders: `{prompt}` is the task text, `{cwd}` the task's folder,
+Placeholders: `{prompt}` is the task text, `{cwd}` the folder the run starts in (the task's, or see `cwd` below),
 `{out}` a temporary file path, `{board}` the folder holding the board file
 (an agent needs write access there to leave notes). Think before you give it:
 with `--home`, `MINION_AGENTS_HOME` or the macOS default, that folder also holds
@@ -507,7 +507,7 @@ Optional keys:
 - `parallel`: how many tasks this agent may run at once (default 1); a whole
   number of 1 or more.
 - `cwd`: the folder this agent starts in for a read task that names none, for
-  example `"cwd": "~/notes"`. A task's own `--cwd` always wins. Without it the
+  example `"cwd": "~/notes"` (a full path, or one starting with `~`). A task's own `--cwd` always wins. Without it the
   agent starts in the board's folder. It never applies to an edit task: an
   edit task with no folder of its own still starts in the board's folder, so
   a default cannot widen what an edit task may change.
@@ -515,7 +515,8 @@ Optional keys:
   named by the task. `minion-agents add --to NAME` without `--cwd` is refused,
   and so is the UI's add form; a task for anyone skips this agent when it has
   no folder, and is blocked if no other agent may take it. Not together with
-  `cwd`.
+  `cwd`. This is about what the dispatcher starts: an agent that takes a task
+  by hand with `next --as` is not checked.
 - `usage`: `{label: pattern}`; see "What a run printed".
 - `timeout`: seconds one run of this agent may take. It replaces
   `dispatch --timeout` for this agent, and the claim lasts a minute longer
