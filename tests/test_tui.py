@@ -239,6 +239,27 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((follow["follows"], follow["assignee"], follow["strict"]), (self.first, "alpha", 1))
             self.assertEqual(follow["cwd"], self.tmp.name)
 
+    async def test_a_follow_up_may_name_its_own_folder(self):
+        # An edit follow-up to a task with no folder is refused unless the form gives one.
+        self.conn.execute("UPDATE tasks SET cwd = NULL WHERE id = ?", (self.first,))
+        self.conn.commit()
+        own = os.path.realpath(self.tmp.name)
+        for folder, added in (("", 0), (own, 1)):
+            with self.subTest(folder=folder):
+                app = self.app()
+                async with app.run_test(size=(120, 50)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("f")
+                    await pilot.pause()
+                    await pilot.press(*"now fix it")
+                    app.screen.query_one("#level").value = "e"
+                    app.screen.query_one("#cwd").value = folder
+                    await pilot.press("ctrl+s")
+                    await pilot.pause()
+                rows = [t for t in self.conn.execute("SELECT * FROM tasks") if t["title"] == "now fix it"]
+                self.assertEqual(len(rows), added)
+        self.assertEqual((rows[0]["cwd"], rows[0]["edit"]), (own, 1))
+
     async def test_y_approves_a_held_task(self):
         held = board.add(self.conn, "held draft", hold=True)
         app = self.app()
