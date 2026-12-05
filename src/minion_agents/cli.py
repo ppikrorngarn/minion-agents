@@ -145,6 +145,8 @@ def build_parser():
                     help="with --cmd: the program reads the task from standard input, so no {prompt} word is added")
     ap.add_argument("--cwd", metavar="DIR", help="the folder the agent starts in for a read task that names none "
                                                  "(default: the board's folder)")
+    ap.add_argument("--needs-cwd", action="store_true",
+                    help="the agent only takes a task that has a folder of its own; not with --cwd")
     ap.add_argument("--force", action="store_true", help="replace an agent of the same name")
     ap = act.add_parser("remove", help="take one agent out of agents.json; its open tasks are listed")
     ap.add_argument("name")
@@ -300,7 +302,7 @@ def cmd_agent(a):
         elif a.action == "add":
             if (a.command_edit or a.stdin) and not a.command:
                 sys.exit("refused: --cmd-edit and --stdin go with --cmd")
-            print("\n".join(add_agent(a.name, a.preset, a.command, a.command_edit, a.stdin, a.force, a.cwd)))
+            print("\n".join(add_agent(a.name, a.preset, a.command, a.command_edit, a.stdin, a.force, a.cwd, a.needs_cwd)))
         elif a.action == "remove":
             print("\n".join(remove_agent(a.name)))
             after_remove(a.name)
@@ -339,9 +341,11 @@ def after_remove(name):
 
 
 def cmd_add(a, conn):
-    roots = load_config().roots if paths.agents_file().exists() else []  # no file yet: any folder goes
+    cfg = load_config() if paths.agents_file().exists() else None  # no file yet: any folder goes
+    roots, agents = (cfg.roots, cfg.agents) if cfg else ([], {})
     try:
-        folder = check_new_task(conn, a.to[0] if a.to else None, a.strict, a.cwd, a.edit, a.commit, a.follow, roots)
+        for to in a.to or [None]:  # the same answer for every agent of a fan-out, apart from needs_cwd
+            folder = check_new_task(conn, to, a.strict, a.cwd, a.edit, a.commit, a.follow, roots, agents)
     except ValueError as err:
         sys.exit(f"refused: {err}")
     if a.run and (a.edit or a.commit):

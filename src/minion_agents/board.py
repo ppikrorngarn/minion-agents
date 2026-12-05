@@ -28,12 +28,14 @@ def new_task_id(t=None):
     return "t_" + stamp + "".join(secrets.choice(ID_ALPHABET) for _ in range(4))
 
 
-def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=False, follows=None, roots=()):
+def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=False, follows=None, roots=(), agents=None):
     """The rules for a new task, checked here so the CLI and the UI form cannot drift apart. Raises ValueError.
 
     Returns the folder to store: ~ expanded and absolute, so a relative folder
     means where the task was added, not where the dispatcher happens to run.
     A follow-up with no folder of its own inherits the earlier task's.
+    `agents` is agents.json's agents, when there is one: a task sent to an agent
+    with "needs_cwd" must have a folder.
     """
     if strict and not (to or follows):
         raise ValueError("strict needs an agent")
@@ -51,6 +53,8 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
             why = outside_roots(cwd, roots)
             if why:
                 raise ValueError(why)
+    elif to and (agents or {}).get(to, {}).get("needs_cwd"):
+        raise ValueError(f"{to} only takes a task with a folder; add it with --cwd")
     return cwd
 
 

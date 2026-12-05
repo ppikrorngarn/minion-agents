@@ -42,6 +42,9 @@ def candidates(conn, task, agents):
     names = [n for n in names if command_for(agents[n], task)]
     if not names:
         return None, "blocked: no agent that may take this has a command for edit tasks"
+    names = [n for n in names if task["cwd"] or not agents[n].get("needs_cwd")]
+    if not names:
+        return None, "blocked: every agent that may take this needs a folder, and the task has none (add it again with --cwd)"
     if task["strict"]:
         names = names if task["attempts"] < MAX_ATTEMPTS else []
     else:

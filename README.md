@@ -422,7 +422,8 @@ minion-agents agents --expanded                    # every agent with the comman
   same command, because then a read-only task is not limited at all.
 - `agent add --force` replaces an agent of the same name, in place.
 - `agent add --cwd DIR` sets the folder the agent starts in when a read task
-  names none (the `cwd` key, below).
+  names none (the `cwd` key, below). `agent add --needs-cwd` makes an agent
+  that only takes a task with a folder of its own (`needs_cwd`).
 - `agent remove` refuses to take out the last agent. Tasks still assigned to a
   removed agent wait, as in "Lanes" above; it names them so you can cancel or
   take them.
@@ -510,6 +511,11 @@ Optional keys:
   agent starts in the board's folder. It never applies to an edit task: an
   edit task with no folder of its own still starts in the board's folder, so
   a default cannot widen what an edit task may change.
+- `needs_cwd`: `true` for an agent that must never start without a folder
+  named by the task. `minion-agents add --to NAME` without `--cwd` is refused,
+  and so is the UI's add form; a task for anyone skips this agent when it has
+  no folder, and is blocked if no other agent may take it. Not together with
+  `cwd`.
 - `usage`: `{label: pattern}`; see "What a run printed".
 - `timeout`: seconds one run of this agent may take. It replaces
   `dispatch --timeout` for this agent, and the claim lasts a minute longer
