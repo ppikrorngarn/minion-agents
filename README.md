@@ -85,7 +85,7 @@ terminal narrower than 110 columns the detail pane moves under the list.
 | Enter | Open the task full screen, in the same colours: the whole brief and result as Markdown and every event, kept up to date while it runs; Esc or ← goes back, q quits |
 | / | Filter by title, agent, id or state. Enter keeps the filter, Esc clears it |
 | a | Add a task in a form: title, agent, strict, level (read, edit, commit), folder, brief; Ctrl+S adds, Esc cancels |
-| f | Add a follow-up to the selected task (same agent and folder, resumes its session) |
+| f | Add a follow-up to the selected task (same agent, resumes its session; same folder unless you give one) |
 | y | Approve the selected task if it was added held, so an agent may take it |
 | x | Cancel the selected task if nobody is running it; o reopens it |
 | o | Reopen the selected task |
