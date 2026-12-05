@@ -328,7 +328,7 @@ class AgentsScreen(ModalScreen):
 
     def action_remove(self):
         name = self.chosen()
-        if not name or not self.may_change():
+        if name is None or not self.may_change():  # an empty name is still a name, if someone wrote one by hand
             return
         try:
             waiting = len(manage.open_tasks(self.conn, name))
@@ -373,7 +373,8 @@ class AgentsScreen(ModalScreen):
             return
         if errors:
             found = "; ".join(line.split(None, 1)[1] for line in lines if line.lstrip().startswith("error"))
-            self.say(f"{lines[-1]}: {found}", severity="error", timeout=15)
+            # A file that is not JSON, or is gone, comes back as its one error line with no summary after it.
+            self.say(f"{lines[-1]}: {found}" if len(lines) > 1 else f"agents.json: {found}", severity="error", timeout=15)
         else:
             self.say(f"agents.json: {lines[-1]}", timeout=6)
         self.refill(select=self.chosen())

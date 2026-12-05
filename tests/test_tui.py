@@ -519,6 +519,11 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause()
                 self.assertIn('1 problem to fix: a: needs a "cmd" list', notify.call_args.args[0])
                 with mock.patch.object(tui.BoardApp, "suspend", return_value=contextlib.nullcontext()), \
+                        mock.patch.object(tui.manage, "edit_agents", return_value=(["error: x is not valid JSON: y"], 1)):
+                    await pilot.press("e")  # one line and no summary: said once, not twice
+                    await pilot.pause()
+                self.assertEqual(notify.call_args.args[0], "agents.json: x is not valid JSON: y")
+                with mock.patch.object(tui.BoardApp, "suspend", return_value=contextlib.nullcontext()), \
                         mock.patch.object(tui.manage, "edit_agents", return_value=(["checking x", "all good"], 0)):
                     await pilot.press("e")
                     await pilot.pause()
@@ -541,6 +546,19 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
         self.assertNotIn("x[/]", self.agents_file())
         self.assertIn("bot[dev]", self.agents_file())
+
+    async def test_an_agent_with_an_empty_name_can_still_be_removed(self):
+        path = Path(self.tmp.name) / "agents.json"
+        path.write_text(json.dumps({"": {"cmd": ["x", "{prompt}"]}, **json.loads(path.read_text())}))
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.open_agents(pilot, app)
+            await pilot.press("r")
+            await until(pilot, lambda: isinstance(app.screen, tui.AskScreen))
+            await pilot.press(*"yes", "enter")
+            await until(pilot, lambda: isinstance(app.screen, tui.AgentsScreen))
+            await pilot.pause()
+        self.assertNotIn("", self.agents_file())
 
     async def test_a_bad_agents_file_opens_with_the_problem_and_nothing_to_remove(self):
         (Path(self.tmp.name) / "agents.json").write_text('{"alpha": {"cmd": ["x"], "parallel": "2"}}')
