@@ -107,6 +107,13 @@ class AddTest(Home):
         code, out, _ = self.run_cli("agent", "add", "third", "--cmd", "third run", "--cwd", "~/notes")
         self.assertEqual((code, self.file()["third"]["cwd"]), (0, "~/notes"))
 
+    def test_an_empty_or_relative_cwd_is_refused_not_dropped(self):
+        manage.add_agent("first", cmd="first run")
+        for bad in ("", "notes"):
+            with self.subTest(cwd=bad), self.assertRaises(ValueError):
+                manage.add_agent("bot", cmd="bot run", cwd=bad)
+        self.assertEqual(list(self.file()), ["first"])
+
     def test_needs_cwd_is_written_and_refused_together_with_cwd(self):
         code, _, _ = self.run_cli("agent", "add", "bot", "--cmd", "bot run", "--needs-cwd")
         self.assertEqual((code, self.file()["bot"]["needs_cwd"]), (0, True))

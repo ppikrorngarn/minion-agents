@@ -138,6 +138,11 @@ class DoctorTest(unittest.TestCase):
         for bad in ("", " ", 3, None):
             with self.subTest(cwd=bad):
                 self.assertEqual(len(self.errors({"a": {"cmd": [PY, "{prompt}"], "cwd": bad}})), 1)
+        for relative in ("notes", "./notes", "../notes"):  # would mean wherever the dispatcher happens to run
+            with self.subTest(cwd=relative):
+                found = self.errors({"a": {"cmd": [PY, "{prompt}"], "cwd": relative}})
+                self.assertEqual(len(found), 1)
+                self.assertIn("full path or start with ~", found[0])
         missing = self.levels({"a": {"cmd": [PY, "{prompt}"], "cwd": "/no/such/folder/here"}})
         self.assertIn(("warn", "a: cwd /no/such/folder/here is not a folder on this machine"), missing)
 
