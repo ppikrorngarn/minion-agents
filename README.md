@@ -149,7 +149,7 @@ Run `minion-agents --help` for every command. Set `MINION_AGENTS_AGENT` to skip
 
 Inside a run the dispatcher started (`MINION_AGENTS_RUN` is set to the task's
 ID), the commands that are a person's call are refused: `ok`, `reopen`,
-`cancel`, `down`, `up` and `init`. An edit task added from there is held for
+`cancel`, `delete`, `down`, `up`, `init` and `agent`. An edit task added from there is held for
 `minion-agents ok` and must stay inside the running task's folder. See "Safety".
 
 ## How tasks move
@@ -528,8 +528,8 @@ checks that the file came out of that workflow run.
   with changes.
 - `--hold` keeps a task from running before a person looked at it. Every
   agent the dispatcher starts has `MINION_AGENTS_RUN` set to its task's ID, and
-  with it set, `minion-agents ok`, `reopen`, `cancel`, `down`, `up` and `init` are
-  refused: those are a person's calls. An agent may still add tasks; one added
+  with it set, `minion-agents ok`, `reopen`, `cancel`, `delete`, `down`, `up`, `init` and
+  `agent` are refused: those are a person's calls. An agent may still add tasks; one added
   with `--edit` or `--commit` from inside a run is held for `minion-agents ok`
   and must stay inside the folder the running task was given.
 - That guard is against text an agent read telling it to approve or widen
