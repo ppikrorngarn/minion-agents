@@ -1,15 +1,22 @@
-"""`minion-agents agent add | remove | edit`: change agents.json one agent at a time.
+"""`minion-agents agent add | remove | edit | presets`: change agents.json one agent at a time.
 
 The file stays the one place an agent's command and limits live; these commands only save
-hand-editing JSON for the common cases.
+hand-editing JSON for the common cases. A preset is a ready-made entry for a real agent
+program, with its most restrictive read flags and its edit flags, kept in presets.json.
 """
 import json
 import os
 import subprocess
+from importlib import resources
 
 from . import config, paths
 from .agents import LISTS
 from .setup import doctor, split_command
+
+
+def presets():
+    """{name: {"about": text, "agent": spec, "lists": {name: words}}} as shipped."""
+    return json.loads(resources.files("minion_agents").joinpath("presets.json").read_text(encoding="utf-8"))
 
 
 def read_raw():
@@ -66,14 +73,17 @@ def command_words(text, stdin=False):
     return words
 
 
-def add_agent(name, cmd=None, cmd_edit=None, stdin=False, force=False):
+def add_agent(name, preset=None, cmd=None, cmd_edit=None, stdin=False, force=False):
     """Add one agent to agents.json, after the ones already there. Returns lines to print. Raises ValueError.
 
-    cmd is its command for read-only tasks; give cmd_edit too to let it take edit tasks. The other agents
-    are left as they are, and so is the failover order; --force replaces an agent of the same name in place.
+    Give a preset, or cmd (and cmd_edit to let it take edit tasks). The other agents are left
+    as they are, and so is the failover order; --force replaces an agent of the same name in place.
     """
-    if not cmd:
-        raise ValueError("give --cmd 'command and arguments'")
+    if bool(preset) == bool(cmd):
+        raise ValueError("give --preset NAME or --cmd 'command and arguments' (one of them)")
+    if cmd_edit and preset:
+        raise ValueError("--cmd-edit goes with --cmd; a preset brings its own edit command")
+    name = name or preset
     if not name:
         raise ValueError("give the agent a name: minion-agents agent add NAME --cmd '...'")
     if name.startswith("$") or name != name.strip():
@@ -83,10 +93,22 @@ def add_agent(name, cmd=None, cmd_edit=None, stdin=False, force=False):
     if name in raw and not force:
         raise ValueError(f"{name} is already in agents.json; run again with --force to replace it, "
                          f"or `minion-agents agent edit`")
-    spec = {"cmd": command_words(cmd, stdin)}
-    if cmd_edit:
-        spec["cmd_edit"] = command_words(cmd_edit, stdin)
-    spec["reply"] = "stdout"
+    if preset:
+        known = presets()
+        if preset not in known:
+            raise ValueError(f"no preset {preset!r}; the presets are {', '.join(known)}")
+        lists = raw.setdefault(LISTS, {}) if known[preset].get("lists") else {}
+        for list_name, words in known[preset].get("lists", {}).items():
+            if lists.get(list_name, words) != words:
+                raise ValueError(f"{LISTS}.{list_name} is already in agents.json with other words, and the "
+                                 f"{preset} preset needs its own; rename yours, or add the agent by hand")
+            lists[list_name] = words
+        spec = known[preset]["agent"]
+    else:
+        spec = {"cmd": command_words(cmd, stdin)}
+        if cmd_edit:
+            spec["cmd_edit"] = command_words(cmd_edit, stdin)
+        spec["reply"] = "stdout"
     replaced = name in raw
     raw[name] = spec
     path = write_raw(raw, before)

@@ -1,15 +1,16 @@
-"""minion-agents agent add, remove and edit."""
+"""minion-agents agent add, remove, edit and presets."""
 import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from minion_agents import board, cli, db, manage, routing
+from minion_agents import board, cli, config, db, manage, routing, setup
 
 PY = sys.executable
 
@@ -122,8 +123,9 @@ class AddTest(Home):
     def test_refusals_leave_the_file_alone(self):
         self.path.write_text(json.dumps({"one": {"cmd": ["one", "{prompt}"]}}))
         text = self.path.read_text()
-        for kwargs in ({"name": "$lists", "cmd": "x"}, {"name": "x"}, {"name": "x", "cmd": "x {promt}"},
-                       {"name": "x", "cmd": " "}):
+        for kwargs in ({"name": "$lists", "cmd": "x"}, {"name": "x"}, {"name": "x", "cmd": "x", "preset": "codex"},
+                       {"name": "x", "preset": "nothing"}, {"name": "x", "cmd": "x {promt}"}, {"name": "x", "cmd": " "},
+                       {"name": "x", "preset": "codex", "cmd_edit": "x"}):
             with self.subTest(kwargs), self.assertRaises(ValueError):
                 manage.add_agent(**kwargs)
         self.assertEqual(self.path.read_text(), text)
@@ -138,6 +140,114 @@ class AddTest(Home):
         self.path.write_text(json.dumps({"old": {"cmd": ["old", "{promt}"]}}))
         manage.add_agent("new", cmd="new run")
         self.assertIn("new", self.file())
+
+
+class PresetTest(Home):
+    def test_every_preset_has_a_sound_shape_and_both_levels(self):
+        for name, preset in manage.presets().items():
+            with self.subTest(name):
+                self.assertTrue(preset["about"])
+                raw = {"$lists": preset.get("lists", {}), name: preset["agent"]}
+                self.assertEqual(config.problems(raw), [])
+                spec = config.parse(raw).agents[name]
+                self.assertTrue(spec.get("cmd_edit"))
+                self.assertNotEqual(spec["cmd"], spec["cmd_edit"])
+                if spec.get("cmd_resume"):
+                    self.assertNotEqual(spec["cmd_resume"], spec.get("cmd_edit_resume"))
+
+    def test_every_preset_command_fills_in_and_its_inline_settings_are_json(self):
+        fields = {"prompt": "p", "cwd": "/w", "out": "/o", "board": "/b", "session": "s"}
+        for name, preset in manage.presets().items():
+            spec = config.parse({"$lists": preset.get("lists", {}), name: preset["agent"]}).agents[name]
+            for key in config.COMMAND_KEYS:
+                for word in spec.get(key, []):
+                    with self.subTest(name, key=key, word=word[:30]):
+                        filled = word.format(**fields)
+                        if filled.startswith("OPENCODE_CONFIG_CONTENT="):
+                            settings = json.loads(filled.partition("=")[2])["permission"]
+                            self.assertEqual(settings["webfetch"], "deny")
+                            self.assertEqual(settings["external_directory"], "deny")
+                            self.assertEqual(settings["edit"], "allow" if "edit" in key else "deny")
+
+    def test_no_preset_makes_the_boards_folder_writable(self):
+        """That folder often holds agents.json too, so write access there is write access to every agent's limits."""
+        for name, preset in manage.presets().items():
+            spec = config.parse({"$lists": preset.get("lists", {}), name: preset["agent"]}).agents[name]
+            for key in config.COMMAND_KEYS:
+                self.assertFalse([w for w in spec.get(key, []) if "{board}" in w], f"{name}.{key}")
+
+    def test_the_opencode_read_list_has_no_command_that_can_run_others(self):
+        settings = json.loads(manage.presets()["opencode"]["agent"]["cmd"][1].format().partition("=")[2])
+        allowed = [pattern for pattern, action in settings["permission"]["bash"].items() if action == "allow"]
+        self.assertFalse([p for p in allowed if p.split()[0].rstrip("*") in ("find", "xargs", "sh", "bash", "env", "rg", "awk", "sed")], allowed)
+
+    def test_codex_sets_the_sandbox_before_resume(self):
+        """A resumed session keeps what it saved unless the sandbox is given before `resume`."""
+        spec = manage.presets()["codex"]["agent"]
+        for key, sandbox in (("cmd_resume", "read-only"), ("cmd_edit_resume", "workspace-write")):
+            words = spec[key]
+            self.assertLess(words.index(sandbox), words.index("resume"), key)
+            self.assertEqual(words[words.index(sandbox) - 1], "-s")
+
+    def test_a_preset_is_named_after_itself_unless_told(self):
+        manage.add_agent(None, preset="codex")
+        manage.add_agent("reviewer", preset="codex")
+        raw = self.file()
+        self.assertEqual(list(raw), ["codex", "reviewer"])
+        self.assertEqual(raw["codex"], raw["reviewer"])
+        self.assertIn("read-only", raw["codex"]["cmd"])
+
+    def test_a_preset_brings_its_lists_and_shares_them(self):
+        manage.add_agent(None, preset="claude")
+        manage.add_agent("second", preset="claude")
+        raw = self.file()
+        self.assertEqual(raw["$lists"], manage.presets()["claude"]["lists"])
+        agents = config.parse(raw).agents
+        self.assertEqual(agents["claude"]["cmd"][0], "claude")
+        self.assertIn("Bash(git push*)", agents["claude"]["cmd_edit"])
+
+    def test_a_preset_without_lists_leaves_the_lists_alone(self):
+        self.path.write_text(json.dumps({"$lists": {"mine": ["--flag"]}, "one": {"cmd": ["one", "@mine", "{prompt}"]}}))
+        manage.add_agent(None, preset="codex")
+        self.assertEqual(self.file()["$lists"], {"mine": ["--flag"]})
+        self.path.unlink()
+        manage.add_agent(None, preset="codex")
+        self.assertNotIn("$lists", self.file())
+
+    def test_lists_of_the_wrong_shape_are_refused_not_crashed_on(self):
+        self.path.write_text(json.dumps({"$lists": "oops", "one": {"cmd": ["one", "{prompt}"]}}))
+        text = self.path.read_text()
+        code, _, _ = self.run_cli("agent", "add", "--preset", "claude")
+        self.assertIn("refused: $lists", code)
+        self.assertEqual(self.path.read_text(), text)
+
+    def test_claude_never_adds_an_edit_task_whichever_way_the_flags_are_ordered(self):
+        never = manage.presets()["claude"]["lists"]["claude-never"]
+        for flag in ("--edit", "--commit"):
+            self.assertIn(f"Bash(minion-agents add {flag}*)", never)
+            self.assertIn(f"Bash(minion-agents add * {flag}*)", never)
+
+    def test_a_list_of_the_same_name_with_other_words_is_refused(self):
+        self.path.write_text(json.dumps({"$lists": {"claude-base": ["mine"]}, "one": {"cmd": ["@claude-base", "{prompt}"]}}))
+        text = self.path.read_text()
+        with self.assertRaises(ValueError) as raised:
+            manage.add_agent(None, preset="claude")
+        self.assertIn("claude-base", str(raised.exception))
+        self.assertEqual(self.path.read_text(), text)
+
+    @unittest.skipUnless(shutil.which("env"), "needs env")
+    def test_a_preset_started_through_env_is_reported_when_its_program_is_missing(self):
+        spec = manage.presets()["opencode"]["agent"]
+        with mock.patch.object(setup.shutil, "which", side_effect=lambda p: "/usr/bin/env" if p == "env" else None):
+            errors = [text for level, text in setup.check_agents({"opencode": spec}) if level == "error"]
+        self.assertEqual(errors, ["opencode.cmd: cannot find the program 'opencode' on PATH",
+                                  "opencode.cmd_edit: cannot find the program 'opencode' on PATH"])
+
+    def test_the_command_line_lists_presets(self):
+        code, out, _ = self.run_cli("agent", "presets")
+        self.assertEqual(code, 0)
+        for name in manage.presets():
+            self.assertIn(name + "\n", out)
 
 
 class RemoveTest(Home):
@@ -234,11 +344,16 @@ class GuardTest(Home):
         self.assertIn("a person's call", code)
         self.assertFalse(self.path.exists())
 
-    def test_remove_and_edit_are_refused_inside_a_run_too(self):
+    def test_remove_edit_and_presets_are_refused_inside_a_run_too(self):
         self.path.write_text(json.dumps({"one": {"cmd": [PY, "{prompt}"]}, "two": {"cmd": [PY, "{prompt}"]}}))
         text = self.path.read_text()
         with mock.patch.dict(os.environ, {"MINION_AGENTS_RUN": "t_1", "EDITOR": "true"}):
-            for argv in (["agent", "remove", "one"], ["agent", "edit"]):
+            for argv in (["agent", "remove", "one"], ["agent", "edit"], ["agent", "presets"]):
                 code, _, _ = self.run_cli(*argv)
                 self.assertIn("a person's call", code, argv)
         self.assertEqual(self.path.read_text(), text)
+
+    def test_add_flags_that_need_cmd(self):
+        code, _, _ = self.run_cli("agent", "add", "--preset", "codex", "--stdin")
+        self.assertIn("go with --cmd", code)
+        self.assertFalse(self.path.exists())

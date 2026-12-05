@@ -1,0 +1,182 @@
+{
+  "codex": {
+    "about": "OpenAI Codex CLI. Read tasks run in its read-only sandbox; edit tasks in workspace-write, which may write the task's folder and the system's temporary folders. The preset does not make the board's folder writable, so from inside a run the agent usually cannot leave notes or add tasks; its reply is still recorded.",
+    "agent": {
+      "cmd": [
+        "codex",
+        "exec",
+        "-C",
+        "{cwd}",
+        "--skip-git-repo-check",
+        "-s",
+        "read-only",
+        "--json",
+        "-o",
+        "{out}",
+        "{prompt}"
+      ],
+      "cmd_edit": [
+        "codex",
+        "exec",
+        "-C",
+        "{cwd}",
+        "--skip-git-repo-check",
+        "-s",
+        "workspace-write",
+        "--json",
+        "-o",
+        "{out}",
+        "{prompt}"
+      ],
+      "cmd_resume": [
+        "codex",
+        "exec",
+        "-s",
+        "read-only",
+        "--skip-git-repo-check",
+        "resume",
+        "{session}",
+        "--json",
+        "-o",
+        "{out}",
+        "{prompt}"
+      ],
+      "cmd_edit_resume": [
+        "codex",
+        "exec",
+        "-s",
+        "workspace-write",
+        "--skip-git-repo-check",
+        "resume",
+        "{session}",
+        "--json",
+        "-o",
+        "{out}",
+        "{prompt}"
+      ],
+      "reply": "file",
+      "session": "\"thread_id\":\"([^\"]+)\""
+    }
+  },
+  "claude": {
+    "about": "Claude Code. Limits are tool lists: read tasks may read, search and run a few read-only git commands; edit tasks may also change files in the task's folder, stage and commit. Pushing, gh and a person's board commands are on a deny list, which matches command text and is a tripwire, not a wall. The prompt goes on standard input.",
+    "lists": {
+      "claude-base": [
+        "claude",
+        "-p",
+        "--output-format",
+        "json"
+      ],
+      "claude-read-tools": [
+        "--allowedTools",
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash(minion-agents *)",
+        "Bash(git status*)",
+        "Bash(git diff*)",
+        "Bash(git log*)",
+        "Bash(git show*)"
+      ],
+      "claude-edit-tools": [
+        "--allowedTools",
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash(minion-agents *)",
+        "Bash(git status*)",
+        "Bash(git diff*)",
+        "Bash(git log*)",
+        "Bash(git show*)",
+        "Bash(git add *)",
+        "Bash(git commit *)"
+      ],
+      "claude-never": [
+        "--disallowedTools",
+        "Bash(git push*)",
+        "Bash(gh *)",
+        "Bash(minion-agents ok*)",
+        "Bash(minion-agents reopen*)",
+        "Bash(minion-agents cancel*)",
+        "Bash(minion-agents delete*)",
+        "Bash(minion-agents init*)",
+        "Bash(minion-agents agent *)",
+        "Bash(minion-agents down*)",
+        "Bash(minion-agents up*)",
+        "Bash(minion-agents add * --edit*)",
+        "Bash(minion-agents add * --commit*)",
+        "Bash(minion-agents add --edit*)",
+        "Bash(minion-agents add --commit*)",
+        "Bash(minion-agents --home*)"
+      ]
+    },
+    "agent": {
+      "cmd": [
+        "@claude-base",
+        "--permission-mode",
+        "dontAsk",
+        "@claude-read-tools",
+        "@claude-never"
+      ],
+      "cmd_edit": [
+        "@claude-base",
+        "--permission-mode",
+        "acceptEdits",
+        "@claude-edit-tools",
+        "@claude-never"
+      ],
+      "cmd_resume": [
+        "@claude-base",
+        "--permission-mode",
+        "dontAsk",
+        "@claude-read-tools",
+        "@claude-never",
+        "--resume",
+        "{session}"
+      ],
+      "cmd_edit_resume": [
+        "@claude-base",
+        "--permission-mode",
+        "acceptEdits",
+        "@claude-edit-tools",
+        "@claude-never",
+        "--resume",
+        "{session}"
+      ],
+      "reply": "json:result",
+      "session": "\"session_id\":\\s*\"([^\"]+)\"",
+      "usage": {
+        "cost": "\"total_cost_usd\":\\s*([0-9.]+)",
+        "turns": "\"num_turns\":\\s*(\\d+)"
+      }
+    }
+  },
+  "opencode": {
+    "about": "OpenCode. Limits are its permission settings, passed in OPENCODE_CONFIG_CONTENT through `env` (so not on Windows). Both levels deny web access and folders outside the task's. Read tasks use the plan agent with edits denied and shell limited to a short allow list (git status, diff, log, show and blame, ls, cat, head, tail, wc, grep, and the board's own command); edit tasks may edit and run shell commands except a deny list (pushing, reset, checkout, rebase and similar, gh, rm -rf, sudo). Both lists match command text, so they are a tripwire, not a wall: a listed command can still do more than its name says, for example git running a program named in the folder's own git settings. The settings use OpenCode's `permission` key, which newer versions call deprecated: check that your version still applies it. Uses your default OpenCode model. The prompt goes on standard input. No session resume.",
+    "agent": {
+      "cmd": [
+        "env",
+        "OPENCODE_CONFIG_CONTENT={{\"permission\":{{\"edit\":\"deny\",\"webfetch\":\"deny\",\"websearch\":\"deny\",\"external_directory\":\"deny\",\"bash\":{{\"*\":\"deny\",\"git status*\":\"allow\",\"git diff*\":\"allow\",\"git log*\":\"allow\",\"git show*\":\"allow\",\"git blame*\":\"allow\",\"ls*\":\"allow\",\"cat *\":\"allow\",\"head *\":\"allow\",\"tail *\":\"allow\",\"wc *\":\"allow\",\"grep *\":\"allow\",\"minion-agents *\":\"allow\"}}}}}}",
+        "opencode",
+        "--standalone",
+        "run",
+        "--auto",
+        "--title",
+        "minion-agents",
+        "--agent",
+        "plan"
+      ],
+      "cmd_edit": [
+        "env",
+        "OPENCODE_CONFIG_CONTENT={{\"permission\":{{\"edit\":\"allow\",\"webfetch\":\"deny\",\"websearch\":\"deny\",\"external_directory\":\"deny\",\"bash\":{{\"*\":\"allow\",\"git push*\":\"deny\",\"git reset*\":\"deny\",\"git checkout*\":\"deny\",\"git switch*\":\"deny\",\"git restore*\":\"deny\",\"git stash*\":\"deny\",\"git rebase*\":\"deny\",\"git tag*\":\"deny\",\"git clean*\":\"deny\",\"git worktree*\":\"deny\",\"gh *\":\"deny\",\"rm -rf*\":\"deny\",\"sudo *\":\"deny\"}}}}}}",
+        "opencode",
+        "--standalone",
+        "run",
+        "--auto",
+        "--title",
+        "minion-agents"
+      ],
+      "reply": "stdout"
+    }
+  }
+}

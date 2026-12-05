@@ -29,7 +29,7 @@ def build(name):
     # warning that the Windows libraries it calls (shell32, ole32) are missing.
     skip = [] if sys.platform == "win32" else ["--exclude-module", "platformdirs.windows"]
     subprocess.run([sys.executable, "-m", "PyInstaller", "--onefile", "--name", name, *skip,
-                    "--collect-all", "textual", "--add-data", f"{ROOT / 'src' / 'minion_agents' / 'agents.example.json'}{os.pathsep}minion_agents", "--collect-all", "rich", "--paths", str(ROOT / "src"),
+                    "--collect-all", "textual", "--add-data", f"{ROOT / 'src' / 'minion_agents' / 'agents.example.json'}{os.pathsep}minion_agents", "--add-data", f"{ROOT / 'src' / 'minion_agents' / 'presets.json'}{os.pathsep}minion_agents", "--collect-all", "rich", "--paths", str(ROOT / "src"),
                     "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"),
                     "--specpath", str(ROOT / "build"), "--noconfirm", "--log-level", "WARN",
                     str(ROOT / "packaging" / "entry.py")], check=True)
