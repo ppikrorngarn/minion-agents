@@ -33,7 +33,10 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
 
     Returns the folder to store: ~ expanded and absolute, so a relative folder
     means where the task was added, not where the dispatcher happens to run.
-    A follow-up with no folder of its own inherits the earlier task's.
+    A follow-up with no folder of its own inherits the earlier task's, and goes
+    to the agent that ran it unless told otherwise. An edit follow-up to a task
+    that had no folder must name one: the earlier run may have been in its
+    agent's usual folder, which an edit task never starts in.
     `agents` is agents.json's agents, when there is one: a task sent to an agent
     with "needs_cwd" must have a folder.
     """
@@ -47,6 +50,9 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
         if earlier is None:
             raise ValueError(f"no task {follows}")
         cwd = cwd or earlier["cwd"]
+        to = to or follow_agent(conn, follows, earlier)
+        if edit and not cwd:
+            raise ValueError(f"an edit task needs a folder, and {follows} has none to continue in; add it with --cwd")
     if cwd:
         cwd = os.path.abspath(os.path.expanduser(cwd))
         if edit:
@@ -56,6 +62,11 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
     elif to and (agents or {}).get(to, {}).get("needs_cwd"):
         raise ValueError(f"{to} only takes a task with a folder; add it with --cwd")
     return cwd
+
+
+def follow_agent(conn, follows, earlier):
+    """The agent a follow-up goes to when none is named: the one that last ran the earlier task."""
+    return last_session(conn, follows)[0] or earlier["claimed_by"] or earlier["assignee"]
 
 
 def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
@@ -71,7 +82,7 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
         if earlier is None:
             raise ValueError(f"no task {follows}")
         # Continue with the agent that last ran the earlier task, in the same folder, unless told otherwise.
-        to = to or last_session(conn, follows)[0] or earlier["claimed_by"] or earlier["assignee"]
+        to = to or follow_agent(conn, follows, earlier)
         cwd = cwd or earlier["cwd"]
     level = "edit, commit" if commit else "edit" if edit else "read-only"
     for attempt in range(5):
