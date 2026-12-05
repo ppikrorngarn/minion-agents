@@ -70,8 +70,8 @@ minion-agents show <id>                # read the result
 - `--hold`: nobody may take the task until a person runs `minion-agents ok <id>`. Use
   it for anything that acts outside the machine (a message to post, a thing
   to publish). The approval is the person's: inside a run the dispatcher
-  started, `minion-agents ok` is refused, and so are `reopen`, `cancel`, `down`,
-  `up` and `init`. An `--edit` or `--commit` task you add from inside a run
+  started, `minion-agents ok` is refused, and so are `reopen`, `cancel`, `delete`,
+  `down`, `up`, `init` and `agent`. An `--edit` or `--commit` task you add from inside a run
   is held for the person and must stay inside your task's folder.
 
 ## Rules

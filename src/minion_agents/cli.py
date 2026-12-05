@@ -8,6 +8,7 @@ import shutil
 import signal
 import sys
 import time
+import sqlite3
 from pathlib import Path
 
 from . import __version__
@@ -17,6 +18,7 @@ from .config import ConfigError, load_config
 from .db import connect, get
 from .dispatcher import RUN_VAR, dispatch
 from .limits import COOLDOWN_MIN
+from .manage import add_agent, edit_agents, remove_agent
 from .routing import agent_row, is_up, set_down, set_up
 from .setup import doctor, init
 from . import paths
@@ -24,8 +26,8 @@ from .view import for_whom, level_of, list_tasks, parse_when, render_compare, re
     stamp, task_events
 
 PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")  # {LIKE_THIS} in a brief file, filled with --fill
-PERSONS_CALL = ("ok", "reopen", "cancel", "delete", "down", "up", "init")  # refused inside a dispatched run
-PRE_BOARD = ("where", "init", "doctor")  # commands that work without opening the board
+PERSONS_CALL = ("ok", "reopen", "cancel", "delete", "down", "up", "init", "agent")  # refused inside a dispatched run
+PRE_BOARD = ("where", "init", "doctor", "agent")  # commands that work without opening the board first
 
 DOC = """\
 minion-agents: a shared task board for a team of AI agents.
@@ -41,7 +43,8 @@ Agents with a shell can also work the board themselves:
     minion-agents done <id> --as NAME --result "..."
 
 The dispatcher learns how to start each agent from agents.json (`minion-agents init`
-writes a template). Agent names are free text; the board does not care.
+writes a template; `minion-agents agent add` adds one more). Agent names are free
+text; the board does not care.
 
 A task is read-only unless it was added with --edit. Each agent has one
 command for read tasks and, if you trust it with changes, a second one for
@@ -131,6 +134,18 @@ def build_parser():
     sp.add_argument("--by", default=ME)
     sp = cmd("agents", "show which agents the dispatcher can start", cmd_agents)
     sp.add_argument("--expanded", action="store_true", help="also print every command, with $lists filled in")
+    sp = cmd("agent", "add, remove or edit one agent in agents.json", cmd_agent)
+    act = sp.add_subparsers(dest="action", required=True)
+    ap = act.add_parser("add", help="add one agent after the ones already there")
+    ap.add_argument("name", help="the agent's name on the board")
+    ap.add_argument("--cmd", dest="command", metavar="'COMMAND'", help="the command for read-only tasks; give it the most restrictive flags the program has")
+    ap.add_argument("--cmd-edit", dest="command_edit", metavar="'COMMAND'", help="the command for --edit tasks; leave it out and the agent never gets one")
+    ap.add_argument("--stdin", action="store_true",
+                    help="the program reads the task from standard input, so no {prompt} word is added")
+    ap.add_argument("--force", action="store_true", help="replace an agent of the same name")
+    ap = act.add_parser("remove", help="take one agent out of agents.json; its open tasks are listed")
+    ap.add_argument("name")
+    act.add_parser("edit", help="open agents.json in $VISUAL or $EDITOR, then run doctor on it")
     sp = cmd("down", "mark an agent unavailable", cmd_down)
     sp.add_argument("name")
     sp.add_argument("--minutes", type=float, default=COOLDOWN_MIN)
@@ -271,6 +286,47 @@ def cmd_doctor(a):
     lines, errors = doctor()
     print("\n".join(lines))
     sys.exit(1 if errors else 0)
+
+
+def cmd_agent(a):
+    try:
+        if a.action == "add":
+            print("\n".join(add_agent(a.name, a.command, a.command_edit, a.stdin, a.force)))
+        elif a.action == "remove":
+            print("\n".join(remove_agent(a.name)))
+            after_remove(a.name)
+        else:
+            lines, errors = edit_agents()
+            print("\n".join(lines))
+            sys.exit(1 if errors else 0)
+    except (ValueError, OSError) as err:  # OSError: agents.json could not be read or written
+        sys.exit(f"refused: {err}")
+
+
+def after_remove(name):
+    """An agent left agents.json: clear its rest row, and say which open tasks were for it.
+
+    The agent is already removed, so a board that cannot be opened is a warning, not a failure.
+    With no board yet there is nothing to check, and none is made.
+    """
+    if not paths.db_file().exists():
+        return
+    try:
+        conn = connect()
+        try:
+            set_up(conn, name)
+            rows = conn.execute("SELECT id, title FROM tasks WHERE assignee = ? AND status IN "
+                                "('ready', 'running', 'blocked') ORDER BY created_at", (name,)).fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as err:
+        print(f"warning: could not check the board for {name}'s open tasks: {err}", file=sys.stderr)
+        return
+    if rows:
+        print(f"{len(rows)} open task{'s' * (len(rows) != 1)} for {name} now wait: take one with "
+              f"`minion-agents next --as {name}`, or cancel those that are not running:", file=sys.stderr)
+        for row in rows:
+            print(f"  {row['id']}  {row['title']}", file=sys.stderr)
 
 
 def cmd_add(a, conn):
