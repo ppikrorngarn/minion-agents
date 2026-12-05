@@ -35,7 +35,7 @@ def load_config():
     if not path.exists():
         raise ConfigError(f"no {path}: run `minion-agents init` to write one, then describe your agents")
     try:
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))  # JSON is UTF-8 whatever this machine's own encoding is
     except ValueError as err:
         raise ConfigError(f"{path} is not valid JSON: {err}") from err
     try:
