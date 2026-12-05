@@ -55,6 +55,7 @@ def init(agent_args=(), force=False):
     kind = "your agents" if agent_args else "a template with placeholder agents"
     return [f"wrote {path} ({kind})",
             "next: edit it so each command starts your real agent, then run: minion-agents doctor",
+            "      or add a ready-made one: minion-agents agent presets",
             "      the README's agents.json section explains every field"]
 
 

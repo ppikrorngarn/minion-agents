@@ -18,7 +18,7 @@ from .config import ConfigError, load_config
 from .db import connect, get
 from .dispatcher import RUN_VAR, dispatch
 from .limits import COOLDOWN_MIN
-from .manage import add_agent, edit_agents, remove_agent
+from .manage import add_agent, edit_agents, presets, remove_agent
 from .routing import agent_row, is_up, set_down, set_up
 from .setup import doctor, init
 from . import paths
@@ -43,8 +43,8 @@ Agents with a shell can also work the board themselves:
     minion-agents done <id> --as NAME --result "..."
 
 The dispatcher learns how to start each agent from agents.json (`minion-agents init`
-writes a template; `minion-agents agent add` adds one more). Agent names are free
-text; the board does not care.
+writes a template; `minion-agents agent add --preset NAME` adds a ready-made one).
+Agent names are free text; the board does not care.
 
 A task is read-only unless it was added with --edit. Each agent has one
 command for read tasks and, if you trust it with changes, a second one for
@@ -134,18 +134,20 @@ def build_parser():
     sp.add_argument("--by", default=ME)
     sp = cmd("agents", "show which agents the dispatcher can start", cmd_agents)
     sp.add_argument("--expanded", action="store_true", help="also print every command, with $lists filled in")
-    sp = cmd("agent", "add, remove or edit one agent in agents.json", cmd_agent)
+    sp = cmd("agent", "add, remove or edit one agent in agents.json (see: minion-agents agent presets)", cmd_agent)
     act = sp.add_subparsers(dest="action", required=True)
-    ap = act.add_parser("add", help="add one agent after the ones already there")
-    ap.add_argument("name", help="the agent's name on the board")
+    ap = act.add_parser("add", help="add one agent after the ones already there, from a preset or your own command")
+    ap.add_argument("name", nargs="?", help="the agent's name on the board (default: the preset's name)")
+    ap.add_argument("--preset", metavar="NAME", help="a ready-made entry for a real agent program; `agent presets` lists them")
     ap.add_argument("--cmd", dest="command", metavar="'COMMAND'", help="the command for read-only tasks; give it the most restrictive flags the program has")
-    ap.add_argument("--cmd-edit", dest="command_edit", metavar="'COMMAND'", help="the command for --edit tasks; leave it out and the agent never gets one")
+    ap.add_argument("--cmd-edit", dest="command_edit", metavar="'COMMAND'", help="with --cmd: the command for --edit tasks; leave it out and the agent never gets one")
     ap.add_argument("--stdin", action="store_true",
-                    help="the program reads the task from standard input, so no {prompt} word is added")
+                    help="with --cmd: the program reads the task from standard input, so no {prompt} word is added")
     ap.add_argument("--force", action="store_true", help="replace an agent of the same name")
     ap = act.add_parser("remove", help="take one agent out of agents.json; its open tasks are listed")
     ap.add_argument("name")
     act.add_parser("edit", help="open agents.json in $VISUAL or $EDITOR, then run doctor on it")
+    act.add_parser("presets", help="list the ready-made agents `agent add --preset` knows")
     sp = cmd("down", "mark an agent unavailable", cmd_down)
     sp.add_argument("name")
     sp.add_argument("--minutes", type=float, default=COOLDOWN_MIN)
@@ -290,8 +292,13 @@ def cmd_doctor(a):
 
 def cmd_agent(a):
     try:
-        if a.action == "add":
-            print("\n".join(add_agent(a.name, a.command, a.command_edit, a.stdin, a.force)))
+        if a.action == "presets":
+            for name, preset in presets().items():
+                print(f"{name}\n    {preset.get('about', '')}")
+        elif a.action == "add":
+            if (a.command_edit or a.stdin) and not a.command:
+                sys.exit("refused: --cmd-edit and --stdin go with --cmd")
+            print("\n".join(add_agent(a.name, a.preset, a.command, a.command_edit, a.stdin, a.force)))
         elif a.action == "remove":
             print("\n".join(remove_agent(a.name)))
             after_remove(a.name)
