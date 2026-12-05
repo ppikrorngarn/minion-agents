@@ -92,6 +92,7 @@ terminal narrower than 110 columns the detail pane moves under the list.
 | D (Shift+d) | Delete the selected task for good, with its events and run logs, after you type `yes`; a running task is left alone |
 | d | Start a dispatcher pass in the background (asks for `--jobs`); output goes to the dispatch log |
 | p | Pause an agent for some minutes, or resume it (a form with Pause and Resume buttons); a minutes value that is not a number above 0 is refused with a toast |
+| A (Shift+a) | The agents in `agents.json`: `a` adds one (from a preset or a command of your own, with its folder rule), `r` removes the highlighted one after you type `yes` and says how many open tasks were for it, `e` opens the file in your editor and runs `doctor` when you close it |
 | t | Switch between open tasks plus the last hour, and every task |
 | Ctrl+P | Command palette, including themes. The theme and the `t` choice are remembered in `ui.json` next to `agents.json` |
 | q | Quit. A dispatcher started from the UI keeps running |
@@ -428,7 +429,9 @@ minion-agents agents --expanded                    # every agent with the comman
   removed agent wait, as in "Lanes" above; it names them so you can cancel or
   take them.
 
-An agent inside a dispatched run may not use `minion-agents agent`.
+The same three are in the UI: press `A` on the board (see "The full-screen board").
+
+An agent inside a dispatched run may not use `minion-agents agent`, on the command line or in the UI.
 
 ## agents.json
 
