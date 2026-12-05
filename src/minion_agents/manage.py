@@ -109,7 +109,7 @@ def add_agent(name, preset=None, cmd=None, cmd_edit=None, stdin=False, force=Fal
         if cmd_edit:
             spec["cmd_edit"] = command_words(cmd_edit, stdin)
         spec["reply"] = "stdout"
-    if cwd:
+    if cwd is not None:  # an empty one is refused when the file is checked, not dropped
         spec["cwd"] = cwd  # as typed: ~ is expanded when a task starts, so the file works for whoever reads it
     if needs_cwd:
         spec["needs_cwd"] = True

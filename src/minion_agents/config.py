@@ -5,6 +5,7 @@ with a message naming the problem instead of crashing a run. What depends on thi
 (the program on PATH, the folders that exist) is doctor's job, not here.
 """
 import json
+import os
 import re
 import string
 from collections import namedtuple
@@ -12,6 +13,7 @@ from collections import namedtuple
 from . import paths
 from .agents import HOOK_FIELDS, HOOKS, expand, hooks_of, roots_of
 
+ROOTED = tuple(sep for sep in (os.sep, os.altsep) if sep)  # /folder on Windows has no drive, but does not move
 KNOWN_FIELDS = {"prompt", "cwd", "out", "board", "session"}
 COMMAND_KEYS = ("cmd", "cmd_edit", "cmd_resume", "cmd_edit_resume")
 
@@ -117,6 +119,10 @@ def agent_problems(name, spec):
         found.append(f"{name}: parallel must be a whole number of 1 or more, not {parallel!r}")
     if "cwd" in spec and not (isinstance(spec["cwd"], str) and spec["cwd"].strip()):
         found.append(f"{name}: cwd must be a folder, not {spec['cwd']!r}")
+    elif "cwd" in spec and not os.path.expanduser(spec["cwd"]).startswith(ROOTED) \
+            and not os.path.isabs(os.path.expanduser(spec["cwd"])):
+        found.append(f"{name}: cwd must be a full path or start with ~, not {spec['cwd']!r}; "
+                     f"a relative folder would depend on where the dispatcher runs")
     if "needs_cwd" in spec and not isinstance(spec["needs_cwd"], bool):
         found.append(f"{name}: needs_cwd must be true or false, not {spec['needs_cwd']!r}")
     if spec.get("needs_cwd") is True and "cwd" in spec:
