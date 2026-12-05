@@ -174,7 +174,7 @@ def build_parser():
     sp.add_argument("--force", action="store_true", help="replace an existing agents.json")
     cmd("doctor", "check agents.json: programs exist, placeholders and reply modes are valid", cmd_doctor)
     cmd("where", "show which files minion-agents is using, and why", cmd_where)
-    sp = cmd("ui", "full-screen board you can act on: add, follow up, approve, cancel, reopen, delete, dispatch, pause", cmd_ui)
+    sp = cmd("ui", "full-screen board you can act on: add, follow up, approve, cancel, reopen, delete, dispatch, pause, agents", cmd_ui)
     sp.add_argument("--stale", type=float, default=15, metavar="MINUTES")
     return p
 

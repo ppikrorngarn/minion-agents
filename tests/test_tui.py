@@ -1,5 +1,6 @@
 """The full-screen board, driven with Textual's test pilot (no terminal needed)."""
 import asyncio
+import contextlib
 import io
 import json
 import os
@@ -11,7 +12,7 @@ from unittest import mock
 from rich.console import Console
 from textual.widgets import DataTable
 
-from minion_agents import board, db, routing, tui, view
+from minion_agents import board, db, manage, routing, tui, view
 
 
 def table_text(widget):
@@ -394,6 +395,165 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(any("minutes" in m for m in toasts), bad)
                 await pilot.press("escape")  # close the form so the next value gets a fresh button
                 await pilot.pause()
+
+    # ---- agents ----------------------------------------------------------
+
+    def agents_file(self):
+        return json.loads((Path(self.tmp.name) / "agents.json").read_text())
+
+    async def open_agents(self, pilot, app):
+        await pilot.pause()
+        await pilot.press("A")
+        await pilot.pause()
+        self.assertIsInstance(app.screen, tui.AgentsScreen)
+        return app.screen.query_one("#agent-list")
+
+    async def test_shift_a_lists_the_agents_and_escape_goes_back(self):
+        routing.set_down(self.conn, "beta", 60, "resting")
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            listed = await self.open_agents(pilot, app)
+            lines = [str(listed.get_option_at_index(i).prompt) for i in range(listed.option_count)]
+            self.assertEqual(len(lines), 2)
+            self.assertIn("alpha", lines[0])
+            self.assertIn("2 at once", lines[0])
+            self.assertIn("read only", lines[0])
+            self.assertIn("resting", lines[1])
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertNotIsInstance(app.screen, tui.AgentsScreen)
+            self.assertEqual(app.query_one(DataTable).row_count, 2)  # the board's own table is untouched
+
+    async def test_add_an_agent_with_a_command_and_a_folder_rule(self):
+        app = self.app()
+        async with app.run_test(size=(120, 50)) as pilot:
+            listed = await self.open_agents(pilot, app)
+            await pilot.press("a")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, tui.AddAgentScreen)
+            await pilot.press(*"gamma")
+            app.screen.query_one("#command").value = "gamma run --read-only"
+            app.screen.query_one("#command_edit").value = "gamma run --write"
+            app.screen.query_one("#cwd").value = "~/notes"
+            await pilot.press("ctrl+s")
+            await until(pilot, lambda: "gamma" in self.agents_file())
+            self.assertEqual(self.agents_file()["gamma"], {"cmd": ["gamma", "run", "--read-only", "{prompt}"],
+                                                           "cmd_edit": ["gamma", "run", "--write", "{prompt}"],
+                                                           "reply": "stdout", "cwd": "~/notes"})
+            self.assertEqual(list(self.agents_file()), ["alpha", "beta", "gamma"])
+            await until(pilot, lambda: listed.option_count == 3)
+            self.assertEqual(app.screen.chosen(), "gamma")  # the new one is highlighted
+            self.assertIn("starts in ~/notes", str(listed.get_option_at_index(2).prompt))
+
+    async def test_add_an_agent_from_a_preset_that_needs_a_folder(self):
+        app = self.app()
+        async with app.run_test(size=(120, 50)) as pilot:
+            await self.open_agents(pilot, app)
+            await pilot.press("a")
+            await pilot.pause()
+            app.screen.query_one("#preset").value = "codex"
+            app.screen.query_one("#command").value = "ignored with a preset"
+            app.screen.query_one("#needs_cwd").value = True
+            await pilot.press("ctrl+s")
+            await until(pilot, lambda: "codex" in self.agents_file())
+            added = self.agents_file()["codex"]
+            self.assertEqual(added["cmd"], manage.presets()["codex"]["agent"]["cmd"])
+            self.assertIs(added["needs_cwd"], True)
+
+    async def test_a_bad_new_agent_is_refused_with_a_toast_and_the_file_stays(self):
+        before = (Path(self.tmp.name) / "agents.json").read_text()
+        app = self.app()
+        async with app.run_test(size=(120, 50)) as pilot:
+            await self.open_agents(pilot, app)
+            with mock.patch.object(tui.AgentsScreen, "notify") as notify:
+                for name, command in (("alpha", "x"), ("gamma", "")):  # a name that is taken; no command
+                    await pilot.press("a")
+                    await pilot.pause()
+                    app.screen.query_one("#name").value = name
+                    app.screen.query_one("#command").value = command
+                    await pilot.press("ctrl+s")
+                    await until(pilot, lambda: isinstance(app.screen, tui.AgentsScreen))
+                self.assertEqual(notify.call_count, 2)
+                self.assertTrue(all("not added" in call.args[0] for call in notify.call_args_list))
+            self.assertEqual((Path(self.tmp.name) / "agents.json").read_text(), before)
+
+    async def test_r_removes_the_highlighted_agent_only_after_yes(self):
+        routing.set_down(self.conn, "alpha", 60, "resting")
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            listed = await self.open_agents(pilot, app)
+            self.assertEqual(app.screen.chosen(), "alpha")
+            await pilot.press("r")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, tui.AskScreen)
+            self.assertIn("1 open task for it will wait", app.screen.question)  # self.first is for alpha
+            await pilot.press(*"no", "enter")
+            await pilot.pause()
+            self.assertIn("alpha", self.agents_file())
+            await pilot.press("r")
+            await pilot.pause()
+            await pilot.press(*"yes", "enter")
+            await until(pilot, lambda: "alpha" not in self.agents_file())
+            self.assertEqual(list(self.agents_file()), ["beta"])
+            self.assertIsNone(routing.agent_row(self.conn, "alpha"))
+            await until(pilot, lambda: listed.option_count == 1)
+            await pilot.press("r")  # beta is the last agent: refused, and it stays
+            await pilot.pause()
+            await pilot.press(*"yes", "enter")
+            await pilot.pause()
+            self.assertEqual(list(self.agents_file()), ["beta"])
+
+    async def test_e_hands_the_screen_to_the_editor_and_shows_what_doctor_said(self):
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.open_agents(pilot, app)
+            with mock.patch.object(tui.AgentsScreen, "notify") as notify:
+                await pilot.press("e")  # the test pilot has no terminal to hand over
+                await pilot.pause()
+                self.assertIn("minion-agents agent edit", notify.call_args.args[0])
+                with mock.patch.object(tui.BoardApp, "suspend", return_value=contextlib.nullcontext()), \
+                        mock.patch.object(tui.manage, "edit_agents",
+                                          return_value=(["checking x", "error  a: needs a \"cmd\" list", "1 problem to fix"], 1)):
+                    await pilot.press("e")
+                    await pilot.pause()
+                self.assertIn('1 problem to fix: a: needs a "cmd" list', notify.call_args.args[0])
+                with mock.patch.object(tui.BoardApp, "suspend", return_value=contextlib.nullcontext()), \
+                        mock.patch.object(tui.manage, "edit_agents", return_value=(["checking x", "all good"], 0)):
+                    await pilot.press("e")
+                    await pilot.pause()
+                self.assertEqual(notify.call_args.args[0], "agents.json: all good")
+
+    async def test_inside_a_dispatched_run_the_agents_cannot_be_changed(self):
+        before = (Path(self.tmp.name) / "agents.json").read_text()
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.open_agents(pilot, app)
+            with mock.patch.dict(os.environ, {"MINION_AGENTS_RUN": "t_1"}), \
+                    mock.patch.object(tui.AgentsScreen, "notify") as notify:
+                for key in ("a", "r", "e"):
+                    await pilot.press(key)
+                    await pilot.pause()
+                    self.assertIsInstance(app.screen, tui.AgentsScreen, key)
+                self.assertEqual(notify.call_count, 3)
+        self.assertEqual((Path(self.tmp.name) / "agents.json").read_text(), before)
+
+    async def test_no_agents_file_still_opens_and_can_add_the_first_agent(self):
+        (Path(self.tmp.name) / "agents.json").unlink()
+        app = self.app()
+        async with app.run_test(size=(120, 50)) as pilot:
+            listed = await self.open_agents(pilot, app)
+            self.assertEqual(listed.option_count, 0)
+            self.assertIn("press a to add one", text_of(app.screen.query_one("#agents-problem")))
+            await pilot.press("r")  # nothing highlighted: nothing happens
+            await pilot.pause()
+            self.assertIsInstance(app.screen, tui.AgentsScreen)
+            await pilot.press("a")
+            await pilot.pause()
+            await pilot.press(*"solo")
+            app.screen.query_one("#command").value = "solo run"
+            await pilot.press("ctrl+s")
+            await until(pilot, lambda: (Path(self.tmp.name) / "agents.json").exists())
+            self.assertEqual(list(self.agents_file()), ["solo"])
 
     async def test_dispatch_starts_a_separate_process(self):
         app = self.app()
