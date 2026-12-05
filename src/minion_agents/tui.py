@@ -13,19 +13,20 @@ from collections import Counter
 from markdown_it import MarkdownIt
 from rich.table import Table
 from rich.text import Text
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, Markdown, Select, Static
+from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, Markdown, OptionList, Select, Static
+from textual.widgets.option_list import Option
 
-from . import paths
+from . import manage, paths
 from .board import approve, cancel, delete, plan_delete, reopen
 from .config import ConfigError, load_config
 from .db import APPROVED, BEAT, BLOCKED, CANCELLED, CLAIMED, COMMIT, CREATED, DONE, FAILED, FAN_OUT, HOOK, LIMITED, \
     NOTE, REOPENED, RELEASED, RUN, SESSION, get
-from .dispatcher import self_command
+from .dispatcher import RUN_VAR, self_command
 from .forms import add_from_answers
 from .routing import is_up, set_down, set_up
 from .view import CHIP_ORDER, agent_status, ago, board_view, event_text, holder_of, latest_events, level_of, row_cells, \
@@ -175,6 +176,184 @@ class PauseScreen(ModalScreen):
                 self.notify("minutes must be a number above 0, up to 100000", severity="error")
                 return  # stay on the form so the value can be fixed
             self.dismiss((name, minutes))
+
+
+class AddAgentScreen(ModalScreen):
+    """Form for one new agent: a preset, or a command of your own. Dismisses with add_agent's arguments, or None."""
+
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel"), Binding("ctrl+s", "submit", "Add")]
+    DEFAULT_CSS = """
+    AddAgentScreen { align: center middle; background: $background 60%; }
+    #agent-form { width: 84; height: auto; max-height: 90%; border: round $accent; background: $surface; padding: 1 2; }
+    #agent-form .heading { text-style: bold; color: $accent; }
+    #agent-form Label { margin-top: 1; color: $text-muted; }
+    #agent-buttons { margin-top: 1; height: auto; }
+    #agent-buttons Button { margin-right: 2; }
+    """
+
+    def __init__(self, presets):
+        super().__init__()
+        self.presets = presets
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="agent-form"):
+            yield Label("New agent", classes="heading")
+            yield Label("Name (empty: the preset's name)")
+            yield Input(id="name", placeholder="its name on the board", compact=True)
+            yield Label("Start from")
+            yield Select([("a command of my own", "")] + [(f"preset: {name}", name) for name in self.presets], value="",
+                         allow_blank=False, compact=True, id="preset")
+            yield Label("Command for read-only tasks (not with a preset)")
+            yield Input(id="command", placeholder="program --its-read-only-flags", compact=True)
+            yield Label("Command for edit tasks (empty: it never gets one)")
+            yield Input(id="command_edit", placeholder="program --its-edit-flags", compact=True)
+            yield Checkbox("The program reads the task from standard input", value=False, compact=True, id="stdin")
+            yield Label("Folder it starts in when a read task names none (empty: the board's folder)")
+            yield Input(id="cwd", placeholder="~/notes", compact=True)
+            yield Checkbox("Only tasks that name a folder (never start without one)", value=False, compact=True,
+                           id="needs_cwd")
+            with Horizontal(id="agent-buttons"):
+                yield Button("Add (ctrl+s)", variant="primary", compact=True, id="add")
+                yield Button("Cancel (esc)", compact=True, id="cancel")
+
+    def on_mount(self):
+        self.query_one("#name").focus()
+
+    def action_submit(self):
+        def text(name):
+            return self.query_one(f"#{name}").value.strip()
+        preset = self.query_one("#preset").value or None
+        self.dismiss({"name": text("name") or None, "preset": preset,
+                      "cmd": None if preset else text("command") or None,
+                      "cmd_edit": None if preset else text("command_edit") or None,
+                      "stdin": bool(self.query_one("#stdin").value) and not preset,
+                      "cwd": text("cwd") or None, "needs_cwd": bool(self.query_one("#needs_cwd").value)})
+
+    def on_button_pressed(self, event):
+        self.dismiss(None) if event.button.id == "cancel" else self.action_submit()
+
+
+def agent_line(conn, name, spec):
+    """One agent as a line of the agents list: what it may do, how many at once, its folder rule, and whether it rests."""
+    folder = f"starts in {spec['cwd']}" if spec.get("cwd") else "needs a folder" if spec.get("needs_cwd") else ""
+    return (f"{name:<20} {'read + edit' if spec.get('cmd_edit') else 'read only':<12} "
+            f"{spec.get('parallel', 1)} at once   {'up' if is_up(conn, name) else 'resting':<8} {folder}").rstrip()
+
+
+class AgentsScreen(ModalScreen):
+    """The agents in agents.json, with keys to add one, remove one, or open the file in an editor."""
+
+    BINDINGS = [Binding("escape,left", "dismiss(None)", "Back"), Binding("a", "add", "Add"),
+                Binding("r", "remove", "Remove"), Binding("e", "edit", "Edit the file"), Binding("q", "app.quit", "Quit")]
+    DEFAULT_CSS = """
+    AgentsScreen { align: center middle; background: $background 60%; }
+    #agents-box { width: 90; height: auto; max-height: 80%; border: round $accent; background: $surface; padding: 1 2; }
+    #agents-box .heading { text-style: bold; color: $accent; }
+    #agents-box .hint { margin-top: 1; color: $text-muted; }
+    #agent-list { height: auto; max-height: 20; margin-top: 1; }
+    """
+
+    def __init__(self, conn):
+        super().__init__()
+        self.conn = conn
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="agents-box"):
+            yield Label("Agents", classes="heading")
+            yield Label(str(paths.agents_file()), classes="hint")
+            yield OptionList(id="agent-list")
+            yield Label("", classes="hint", id="agents-problem")
+            yield Label("a add · r remove · e edit the file in your editor · esc back", classes="hint")
+
+    def on_mount(self):
+        self.refill()
+        self.query_one("#agent-list").focus()
+
+    def refill(self, select=None):
+        """Read agents.json again and list its agents. A missing or bad file lists none and says why."""
+        agents, problem = {}, ""
+        if paths.agents_file().exists():
+            try:
+                agents = load_config().agents
+            except ConfigError as err:
+                problem = str(err)
+        else:
+            problem = "no agents yet: press a to add one"
+        options = self.query_one("#agent-list", OptionList)
+        options.clear_options()
+        options.add_options([Option(agent_line(self.conn, name, spec), id=name) for name, spec in agents.items()])
+        if agents:
+            names = list(agents)
+            options.highlighted = names.index(select) if select in names else 0
+        self.query_one("#agents-problem").update(problem)
+
+    def chosen(self):
+        options = self.query_one("#agent-list", OptionList)
+        return None if options.highlighted is None else options.get_option_at_index(options.highlighted).id
+
+    def may_change(self):
+        """Changing the agents is a person's call, as on the command line: not from inside a dispatched run."""
+        run = os.environ.get(RUN_VAR)
+        if run:
+            self.notify(f"refused: changing the agents is a person's call, and this runs inside task {run}", severity="error")
+        return not run
+
+    def action_add(self):
+        if not self.may_change():
+            return
+
+        def finish(answers):
+            if answers is None:
+                return
+            try:
+                lines = manage.add_agent(**answers)
+            except (ValueError, OSError) as err:
+                self.notify(f"not added: {err}", severity="error", timeout=10)
+                return
+            self.notify(lines[0], timeout=6)
+            self.refill(select=answers["name"] or answers["preset"])
+        self.app.push_screen(AddAgentScreen(manage.presets()), finish)
+
+    def action_remove(self):
+        name = self.chosen()
+        if not name or not self.may_change():
+            return
+        waiting = len(manage.open_tasks(self.conn, name))
+        note = f" {waiting} open task{'s' * (waiting != 1)} for it will wait." if waiting else ""
+
+        def finish(answer):
+            if (answer or "").lower() != "yes":
+                self.notify(f"{name} not removed")
+                return
+            try:
+                lines = manage.remove_agent(name)
+            except (ValueError, OSError) as err:
+                self.notify(f"not removed: {err}", severity="error", timeout=10)
+                return
+            set_up(self.conn, name)  # a rest row must not outlive its agent
+            self.notify(lines[0], timeout=6)
+            self.refill()
+        self.app.push_screen(AskScreen(f"Remove {name} from agents.json?{note} Type yes"), finish)
+
+    def action_edit(self):
+        if not self.may_change():
+            return
+        try:
+            with self.app.suspend():  # hand the terminal to the editor, then take it back
+                lines, errors = manage.edit_agents()
+        except SuspendNotSupported:
+            self.notify("this terminal cannot hand the screen to an editor; run: minion-agents agent edit",
+                        severity="error", timeout=10)
+            return
+        except (ValueError, OSError) as err:
+            self.notify(str(err), severity="error", timeout=10)
+            return
+        if errors:
+            found = "; ".join(line.split(None, 1)[1] for line in lines if line.lstrip().startswith("error"))
+            self.notify(f"{lines[-1]}: {found}", severity="error", timeout=15)
+        else:
+            self.notify(f"agents.json: {lines[-1]}", timeout=6)
+        self.refill(select=self.chosen())
 
 
 def keep_line_breaks():
@@ -387,6 +566,7 @@ class BoardApp(App):
         Binding("D", "delete", "Delete"),
         Binding("d", "dispatch", "Dispatch"),
         Binding("p", "pause", "Pause/resume"),
+        Binding("A", "agents", "Agents"),
         Binding("t", "toggle_all", "All/recent"),
         Binding("slash", "filter", "Filter"),
         Binding("enter", "open", "Open"),
@@ -735,6 +915,10 @@ class BoardApp(App):
                 self.say(f"{name} paused for {minutes:g} min")
             self.refresh_board()
         self.push_screen(PauseScreen(self.conn, agents), finish)
+
+
+    def action_agents(self):
+        self.push_screen(AgentsScreen(self.conn), lambda _: self.refresh_board())
 
 
 def run_ui(conn, stale_min=15, every=2):
