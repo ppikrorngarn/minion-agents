@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -327,3 +328,20 @@ class DoctorWarningTest(unittest.TestCase):
         warned = self.warnings({"a": {"cmd": [PY, "{prompt}"], "cmd_edit": [PY, "-w", "{prompt}"], "session": "id=(\\w+)",
                                       "cmd_resume": resume, "cmd_edit_resume": resume}})
         self.assertTrue(any("cmd_resume and cmd_edit_resume" in w for w in warned), warned)
+
+    def test_a_command_started_through_env_has_its_real_program_checked(self):
+        errors = [text for level, text in setup.check_agents(
+            {"a": {"cmd": [PY, "{prompt}"]}, "b": {"cmd": ["env", "A=1", "no-such-program-here", "{prompt}"]}})
+            if level == "error"]
+        if shutil.which("env"):
+            self.assertEqual(errors, ["b.cmd: cannot find the program 'no-such-program-here' on PATH"])
+        else:
+            self.assertEqual(errors, ["b.cmd: cannot find the program 'env' on PATH"])
+        for fine in (["env", "A=1", PY, "{prompt}"], ["env", "-u", "NAME", PY, "--flag", "{prompt}"]):
+            self.assertFalse([text for level, text in setup.check_agents({"a": {"cmd": fine}})
+                              if level == "error" and shutil.which("env")])
+
+    def test_the_program_env_starts_is_found_among_options_and_its_own_flags(self):
+        self.assertEqual(setup._started_by_env(["A=1", "prog", "--standalone", "run"]), ["prog"])
+        self.assertEqual(setup._started_by_env(["-i", "-u", "NAME", "A=1", "prog", "-x", "other"]), ["prog"])
+        self.assertEqual(setup._started_by_env(["A=1"]), [])
