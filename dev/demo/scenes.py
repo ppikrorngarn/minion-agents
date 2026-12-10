@@ -38,12 +38,13 @@ SCENES = {
         ["wait", r"agent-b\s+done.*export"], ["sleep", 5.0],
     ]},
     "ui": {"cols": 150, "rows": 38, "livefix": True, "env": {"DEMO_DELAY": "3"}, "steps": START + [
-        *cmd("minion-agents ui", 0.1), ["wait", "Quit", 20], ["sleep", 3.2], ["snap", "start"],
+        *cmd("minion-agents ui", 0.1), ["wait", "Quit", 60], ["sleep", 3.2], ["snap", "start"],
         ["keys", "j", 1.8], ["snap", "held"],
         ["keys", "y", 2.0], ["snap", "approved"],
         ["keys", "d", 1.3], ["snap", "dispatchform"], ["keys", ENTER, 1.6], ["snap", "running"],
         ["sleep", 4.6], ["snap", "finished"],
         ["keys", "/", 0.6], ["type", "issues"], ["sleep", 0.5], ["keys", ENTER, 2.6], ["snap", "table"],
+        ["keys", "b", 2.0], ["snap", "brief"], ["keys", "b", 1.6],  # flip the done task's result back to its brief
         ["keys", ENTER, 3.4], ["snap", "fullscreen"], ["keys", ESC, 1.0], ["keys", ESC, 1.0],
         ["keys", "/", 0.6], ["type", "cache"], ["sleep", 0.5], ["keys", ENTER, 2.6], ["snap", "fanout-a"],
         ["keys", "j", 2.8], ["snap", "fanout-b"], ["keys", ESC, 1.2],

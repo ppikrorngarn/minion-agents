@@ -9,7 +9,7 @@ and moves the task to another agent when one fails or runs out of tokens.
 
 The board and dispatcher use only the standard library. The full-screen UI uses [Textual](https://textual.textualize.io/). Needs Python 3.10 or newer, or use the single-file app from a Release, which needs nothing.
 
-![minion-agents ui: approve a held task, start a dispatcher pass, read a result as Markdown, compare a fan-out, add a task, add an agent from a preset](docs/ui.gif)
+![minion-agents ui: approve a held task, start a dispatcher pass, read a result as Markdown, flip it back to its brief with b, compare a fan-out, add a task, add an agent from a preset](docs/ui.gif)
 
 ## Install
 
