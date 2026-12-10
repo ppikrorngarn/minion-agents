@@ -403,6 +403,7 @@ class TaskDetail(VerticalScroll):
     DEFAULT_CSS = """
     TaskDetail #d-head { text-style: bold; height: auto; }
     TaskDetail #d-meta { height: auto; color: $text-muted; margin-bottom: 1; }
+    TaskDetail #d-hint { height: auto; color: $text-muted; }
     TaskDetail .label { height: auto; text-style: bold; color: $accent; }
     TaskDetail Markdown { height: auto; margin: 0; padding: 0; background: transparent; }
     TaskDetail #d-events-label { margin-top: 1; }
@@ -414,10 +415,12 @@ class TaskDetail(VerticalScroll):
         self._rendered = {}  # the Markdown text each section already shows, to skip a render that changes nothing
         self._pending = False  # a Markdown section is waiting for the pane to have a width
         self._wanted = None  # the last show() asked for, drawn again once the pane has a size
+        self._brief = False  # beside the list: a task with both a brief and a result shows the result; b flips it
 
     def compose(self) -> ComposeResult:
         yield Static(id="d-head")
         yield Static(id="d-meta")
+        yield Static(id="d-hint")
         yield Static(id="d-label", classes="label")
         yield Markdown(id="d-body", parser_factory=keep_line_breaks)
         yield Static(id="d-label2", classes="label")
@@ -448,13 +451,21 @@ class TaskDetail(VerticalScroll):
         """Nothing to show: a note in the title, and optionally some Markdown under it."""
         self._wanted, self._pending = None, False
         self.query_one("#d-head").update(Text(head, style="dim"))
-        for name in ("d-meta", "d-label", "d-label2", "d-events-label", "d-events"):
+        for name in ("d-meta", "d-hint", "d-label", "d-label2", "d-events-label", "d-events"):
             self.query_one(f"#{name}").update("")
         self.set_markdown("d-body", body)
         self.set_markdown("d-body2", "")
 
+    def toggle_brief(self):
+        """b beside the list: swap the brief and the result in a pane that has both."""
+        if self._wanted:
+            self._brief = not self._brief
+            self.show(*self._wanted)
+
     def show(self, conn, task_id, full=False):
         """Fill the pane. full=True shows the brief and the result both, and every event."""
+        if (self._wanted or (None, None))[1] != task_id:
+            self._brief = False  # a new task starts on its result again
         self._wanted = (conn, task_id, full)
         task = get(conn, task_id)
         if task is None:  # deleted elsewhere while it was on screen
@@ -484,10 +495,16 @@ class TaskDetail(VerticalScroll):
         if full:
             sections = [("Brief", task["body"])] if task["body"] else []
             sections += [("Result", task["result"])] if task["result"] is not None else []
+        elif self._brief and task["body"]:
+            sections = [("Brief", task["body"])]
         else:
             sections = [("Result", task["result"])] if task["result"] is not None else \
                 [("Brief", task["body"])] if task["body"] else []
         sections += [("", "")] * (2 - len(sections))
+        both = task["body"] and task["result"] is not None  # only then is there anything for b to swap
+        parts = (["b " + ("result" if self._brief else "brief")] if both else []) + \
+            ([] if full else ["Enter full view"])
+        self.query_one("#d-hint").update(Text("  ·  ".join(parts), style="dim"))
         complete = True
         for (label, text), suffix in zip(sections, ("", "2"), strict=False):
             self.query_one(f"#d-label{suffix}").update(Text(label))
@@ -593,7 +610,8 @@ class BoardApp(App):
         Binding("A", "agents", "Agents"),
         Binding("t", "toggle_all", "All/recent"),
         Binding("slash", "filter", "Filter"),
-        Binding("enter", "open", "Open"),
+        Binding("b", "brief", "Brief/result"),
+        Binding("enter", "open", "Open full view"),
         Binding("escape", "clear_filter", show=False),
         Binding("q", "quit", "Quit"),
         Binding("j", "move(1)", show=False),
@@ -809,6 +827,9 @@ class BoardApp(App):
     def action_open(self):
         if self.selected:
             self.push_screen(TextScreen(self.conn, self.selected))
+
+    def action_brief(self):
+        self.query_one("#side", TaskDetail).toggle_brief()
 
     def action_filter(self):
         box = self.query_one("#search")

@@ -687,6 +687,48 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(app.query_one("#d-body").source.startswith("## Done"))
             self.assertIn("Result", text_of(app.query_one("#d-label")))
 
+    async def test_b_swaps_a_done_task_between_result_and_brief(self):
+        token = board.claim(self.conn, self.second, "alpha")
+        board.done(self.conn, self.second, "alpha", "## Done", token)
+        self.conn.execute("UPDATE tasks SET body = 'second brief' WHERE id = ?", (self.second,))
+        self.conn.commit()
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app.selected = self.second  # a finished task sorts last, so select it by hand
+            app.refresh_board()
+            await pilot.pause()
+            side = app.query_one("#side")
+            self.assertTrue(side.query_one("#d-body").source.startswith("## Done"))  # the result first
+            self.assertEqual(text_of(side.query_one("#d-hint")), "b brief  ·  Enter full view")
+            await pilot.press("b")
+            await until(pilot, lambda: markdown_text(side.query_one("#d-body")) == "second brief")
+            self.assertEqual(text_of(side.query_one("#d-label")), "Brief")
+            self.assertEqual(text_of(side.query_one("#d-hint")), "b result  ·  Enter full view")
+            await pilot.press("b")  # and back to the result
+            await until(pilot, lambda: side.query_one("#d-body").source.startswith("## Done"))
+
+    async def test_b_forgets_itself_when_another_task_is_selected(self):
+        token = board.claim(self.conn, self.first, "alpha")
+        board.done(self.conn, self.first, "alpha", "## Done one", token)
+        token = board.claim(self.conn, self.second, "alpha")
+        board.done(self.conn, self.second, "alpha", "## Done two", token)
+        self.conn.execute("UPDATE tasks SET body = 'second brief' WHERE id = ?", (self.second,))
+        self.conn.commit()
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app.selected = self.second
+            app.refresh_board()
+            await pilot.pause()
+            await pilot.press("b")  # onto the brief
+            await until(pilot, lambda: markdown_text(app.query_one("#d-body")) == "second brief")
+            app.selected = self.first
+            app.refresh_board()
+            await pilot.pause()
+            await until(pilot, lambda: markdown_text(app.query_one("#d-body")).startswith("## Done one"))
+            self.assertEqual(text_of(app.query_one("#d-label")), "Result")  # the new task opens on its result
+
     async def test_markdown_waits_for_a_pane_with_width(self):
         # A pty that never reports a window size is 0x0, and Textual's Markdown loops forever at width 0
         # (the packaging smoke test covers the real thing). So nothing is rendered until the pane has
