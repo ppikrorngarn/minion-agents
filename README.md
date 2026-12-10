@@ -75,13 +75,15 @@ MINUTES`). It is plain text, so agents and scripts can read it; use `minion-agen
 board live.
 
 `minion-agents ui` is the same board full screen, and you can act on it. The task list is on the
-left and the selected task on the right: who holds it and for how long, its brief or its
-result (rendered as Markdown, tables included), and its events with colour by kind. In a
+left and the selected task on the right: who holds it and for how long, its result, or its brief
+while there is no result yet (rendered as Markdown, tables included), and its events with colour
+by kind. When a finished task has both, `b` swaps the result for the brief it came from. In a
 terminal narrower than 110 columns the detail pane moves under the list.
 
 | Key | Does |
 |---|---|
 | ↑ ↓ (or j k) | Move between tasks |
+| b | On the right pane: swap between a finished task's result and the brief it was given |
 | Enter | Open the task full screen, in the same colours: the whole brief and result as Markdown and every event, kept up to date while it runs; Esc or ← goes back, q quits |
 | / | Filter by title, agent, id or state. Enter keeps the filter, Esc clears it |
 | a | Add a task in a form: title, agent, strict, level (read, edit, commit), folder, brief; Ctrl+S adds, Esc cancels |
