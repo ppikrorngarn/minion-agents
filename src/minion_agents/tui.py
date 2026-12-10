@@ -610,7 +610,7 @@ class BoardApp(App):
         Binding("A", "agents", "Agents"),
         Binding("t", "toggle_all", "All/recent"),
         Binding("slash", "filter", "Filter"),
-        Binding("b", "brief", "Brief/result"),
+        Binding("b", "brief", "Brief/result", show=False),  # the pane hint advertises it; the footer must keep q Quit down to ~145 cols
         Binding("enter", "open", "Open full view"),
         Binding("escape", "clear_filter", show=False),
         Binding("q", "quit", "Quit"),
