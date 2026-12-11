@@ -658,7 +658,8 @@ its own data folders and temporary folders. Then run `minion-agents doctor`.
 
 Limits to know: it is macOS only; HTTPS and other network traffic stay open, so an edit task can
 still download packages into its folder; the login keychain stays readable; and Codex refuses to
-start inside it, because its own sandbox cannot nest (use Codex's `-s` modes instead). Test it
+start inside it, because its own sandbox cannot nest (use Codex's `-s` modes instead). It cannot hold Hermes either,
+which runs its tools in a background process the dispatcher did not start. Test it
 with a real read and edit task before you rely on it.
 
 ## Tests
