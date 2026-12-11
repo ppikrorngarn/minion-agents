@@ -605,6 +605,8 @@ checks that the file came out of that workflow run.
   its own work. It is not a security boundary: every agent runs as you, and
   a program that unsets the variable gets the plain board back. Keep `cmd`
   as narrow as the agent's own flags allow.
+- On macOS, `examples/confine.sh` can hold an agent to its folder and hide your keys; see
+  "Tighter limits on macOS" below.
 - `"$roots"` in `agents.json` names the folders an edit task may point at.
   Set it to your code folders, so a task against your home folder is refused
   whoever adds it.
@@ -616,6 +618,48 @@ checks that the file came out of that workflow run.
   accounts on the machine. The prompt is on the agent's command line while
   a run lasts, where `ps` shows it to every user, unless the command takes
   it on standard input; see "agents.json".
+
+### Tighter limits on macOS: `examples/confine.sh`
+
+Some agents' own settings do not hold everything. OpenCode's shell commands in an edit task, for
+example, are not held to the task's folder. [`examples/confine.sh`](examples/confine.sh) starts a
+command inside macOS `sandbox-exec`, so the agent and every program it starts can write only where
+you say:
+
+```bash
+confine.sh [--rw DIR]... [--state DIR]... [--board DIR] [--hide PATH]... [--hide-secrets] [--no-ssh] [--allow-writes] -- command [args...]
+```
+
+- `--rw DIR`: a folder it may change, usually `{cwd}` in `cmd_edit`. If the folder is a git
+  worktree, the repository's `.git` folder is added too, so `git commit` works.
+- `--state DIR`: a folder the program keeps its own data in (sessions, caches).
+- `--board DIR`: usually `{board}`. Only `board.db` and `runs/` become writable, never `agents.json`.
+- `--hide PATH`, `--hide-secrets`: places it may not read. `--hide-secrets` covers `~/.ssh`,
+  `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`,
+  `~/.git-credentials` and every `.env` file.
+- `--no-ssh`: no outgoing connection to port 22, so no `git push` or `pull` over SSH.
+- `--allow-writes`: no write limits, for a program that has its own (Codex, Claude Code) and only
+  needs `--hide-secrets` or `--no-ssh`.
+
+Temporary folders are always writable. Everything else is read-only for the command. Copy the
+script somewhere outside the board's reach, make it executable, and put it in front of an agent's
+commands. For an agent added with `agent add --preset opencode`, open `agent edit` and put these
+words in front of the preset's `cmd_edit`, keeping the preset's own words after `--`:
+
+```json
+"/path/to/confine.sh", "--hide-secrets", "--no-ssh", "--board", "{board}",
+"--state", "~/.local/share/opencode", "--state", "~/.local/state/opencode",
+"--state", "~/.cache/opencode", "--state", "~/.config/opencode",
+"--rw", "{cwd}", "--",
+```
+
+For `cmd`, use the same words without `--rw "{cwd}"`, so a read task can write only to the board,
+its own data folders and temporary folders. Then run `minion-agents doctor`.
+
+Limits to know: it is macOS only; HTTPS and other network traffic stay open, so an edit task can
+still download packages into its folder; the login keychain stays readable; and Codex refuses to
+start inside it, because its own sandbox cannot nest (use Codex's `-s` modes instead). Test it
+with a real read and edit task before you rely on it.
 
 ## Tests
 
