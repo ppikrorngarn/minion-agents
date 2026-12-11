@@ -407,6 +407,7 @@ minion-agents agents --expanded                    # every agent with the comman
   | `codex` | OpenAI Codex CLI | its sandbox: `read-only`, or `workspace-write` for edit tasks. The preset does not make the board's folder writable, so the agent usually cannot leave notes from inside a run |
   | `claude` | Claude Code | tool lists: what it may use, and what it may never use |
   | `opencode` | OpenCode | its permission settings, passed through `env` (not on Windows); shell commands in an edit task are not held to the task's folder |
+  | `hermes` | Hermes Agent | its toolsets: `file` and `web` for read tasks, plus `terminal` for edit tasks. Hermes has no read-only file toolset, so a read task can still write files; hold it with a Hermes `pre_tool_call` hook that blocks `write_file` and `patch`. A wrapper around the command does not help, because Hermes runs its tools in a background process the dispatcher did not start. The terminal in an edit task is not held to the task's folder |
 
   A preset is a starting point. Read what it wrote with `agents --expanded`, and
   check it against the version of the program you have: these programs change

@@ -178,5 +178,29 @@
       ],
       "reply": "stdout"
     }
+  },
+  "hermes": {
+    "about": "Hermes Agent. Limits are toolsets, chosen with -t: read tasks get file and web, edit tasks add terminal. Hermes has no read-only file toolset, so its file tool can still write on a read task, and doctor cannot see that; to hold read tasks to reading, block write_file and patch with a Hermes pre_tool_call hook; a wrapper around the command does not help, because Hermes runs its tools in a background process. -t also leaves out your MCP servers, memory and skills. The terminal toolset in an edit task is not held to the task's folder. Uses your default Hermes model. The prompt goes on the command line. No session resume.",
+    "agent": {
+      "cmd": [
+        "hermes",
+        "chat",
+        "-t",
+        "file,web",
+        "-Q",
+        "-q",
+        "{prompt}"
+      ],
+      "cmd_edit": [
+        "hermes",
+        "chat",
+        "-t",
+        "file,terminal,web",
+        "-Q",
+        "-q",
+        "{prompt}"
+      ],
+      "reply": "stdout"
+    }
   }
 }
