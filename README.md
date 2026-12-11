@@ -629,10 +629,31 @@ to catch unused imports and common bugs.
 
 ## Giving the board to your agents
 
-`examples/agent-instructions.md` is a generic instruction sheet for an agent
-that may use the board: what to do when the dispatcher started it, how to
-take and finish a task by hand, how to hand work on, and the rules. Adapt the
-names and give it to each agent as a skill or a system prompt section.
+[`skills/minion-agents/SKILL.md`](skills/minion-agents/SKILL.md) is a ready-made skill for any
+agent that may use the board. It covers what to do when the dispatcher started it, how to take
+and finish a task by hand, how to hand work on, and the rules. It uses the common `SKILL.md`
+format, so the same file works for Claude Code, Codex, OpenCode and Hermes. Replace the example
+names with the names in your `agents.json`, then copy the folder to where your agent looks for
+skills:
+
+| Agent | Folder |
+|---|---|
+| Codex, OpenCode (and other agents that read the shared folder) | `~/.agents/skills/minion-agents/` |
+| Claude Code | `~/.claude/skills/minion-agents/` |
+| OpenCode (its own folder) | `~/.config/opencode/skills/minion-agents/` |
+| Codex (its own folder) | `~/.codex/skills/minion-agents/` |
+| Hermes | `~/.hermes/skills/<category>/minion-agents/`, for example `autonomous-ai-agents` |
+
+```bash
+mkdir -p ~/.agents/skills ~/.claude/skills
+cp -R skills/minion-agents ~/.agents/skills/
+cp -R skills/minion-agents ~/.claude/skills/
+```
+
+Start a new session of the agent afterwards so it loads the skill. Folder names change between
+versions of these tools, so if the skill does not show up, check your agent's documentation for
+where it reads skills. For an agent without skills, paste the file's body (without the part
+between the `---` lines) into its system prompt or `AGENTS.md`.
 
 ## License
 

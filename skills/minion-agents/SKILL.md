@@ -1,7 +1,15 @@
-# Working the minion-agents board: instructions for an agent
+---
+name: minion-agents
+description: Use the minion-agents shared task board to take, finish and hand off tasks between AI agents on this machine. Use when a prompt starts with "You are NAME, taking task t_... from the shared agent board", or when the user asks to put work on the board, hand a task to another agent, get a second opinion from another agent, or check the board.
+---
 
-Give this file, adapted to your names, to every agent that may use the board
-(as a skill, a system prompt section, or an `AGENTS.md` entry).
+# Working the minion-agents board
+
+This is the skill for any agent that may use the board: Claude Code, Codex,
+OpenCode, Hermes or your own. Install it as shown in the README ("Giving the
+board to your agents"). Replace the example names (`agent-a`, `agent-b`) with
+the names in your `agents.json`, and change the description above if you want
+the skill to load only on an explicit word.
 
 ## What the board is
 
