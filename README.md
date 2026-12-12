@@ -176,6 +176,10 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   next step), so a stopped run leaves more than an empty result.
 - **`--to NAME`** means the task is for that agent first. Other agents take
   it only if that agent fails. Add `--strict` to never reroute.
+- **Split bigger work.** Plan the steps, then add one task per step and read
+  each reply before adding the next. Research can be a step too: give it to
+  another agent as a read-only task to save the planner's tokens. Each step can
+  go to a different agent, and `--follow ID` passes on the earlier result.
 - **Fan-out.** `--to` given twice or more makes one strict task per agent,
   all with the same brief, grouped as a fan-out. `minion-agents compare <id>` prints
   every answer in the group one under another (`--json` for scripts). A
