@@ -890,5 +890,30 @@ class DeletedDuringPassTest(Base):
         self.assertFalse((Path(self.tmp.name) / "runs" / t).exists())  # the trace written after the delete went too
 
 
+class AfterDispatchTest(Base):
+    def test_a_waiting_task_is_not_run_while_its_dependency_is_open(self):
+        first = board.add(self.conn, "first", to="away")  # no agent here takes it
+        late = board.add(self.conn, "late", after=[first])
+        self.dispatch({"a": OK})
+        self.assertEqual((self.status(first), self.status(late)), ("ready", "ready"))
+        self.assertEqual(self.kinds(late), [("human", "created")])
+
+    def test_a_chain_runs_in_one_pass_in_order(self):
+        first = board.add(self.conn, "first")
+        second = board.add(self.conn, "second", after=[first])
+        third = board.add(self.conn, "third", after=[second, first])
+        self.dispatch({"a": OK})
+        self.assertEqual([self.status(t) for t in (first, second, third)], ["done"] * 3)
+        rows = self.conn.execute("SELECT task_id FROM events WHERE kind = 'claimed' ORDER BY id")
+        self.assertEqual([r["task_id"] for r in rows], [first, second, third])
+
+    def test_a_dependency_that_fails_leaves_the_waiting_task_unclaimed(self):
+        first = board.add(self.conn, "first")
+        late = board.add(self.conn, "late", after=[first])
+        self.dispatch({"a": BROKEN})
+        self.assertEqual(self.status(late), "ready")
+        self.assertNotIn("claimed", [k for _, k in self.kinds(late)])
+
+
 if __name__ == "__main__":
     unittest.main()

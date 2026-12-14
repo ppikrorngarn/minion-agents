@@ -7,7 +7,7 @@ import sqlite3
 
 from .agents import outside_roots, uses_model
 from .db import APPROVED, BEAT, CANCELLED, CLAIMABLE, CLAIMED, CREATED, DONE, FAILED, FAILED_BEFORE_REOPEN, FAN_OUT, \
-    LIMITED, NOTE, RELEASED, REOPENED, SESSION, board_dir, get, log, now, tx
+    LIMITED, NOTE, RELEASED, REOPENED, SESSION, board_dir, get, log, now, tx, waiting_sql
 
 ME = os.environ.get("MINION_AGENTS_AGENT", "human")
 
@@ -29,7 +29,7 @@ def new_task_id(t=None):
 
 
 def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=False, follows=None, roots=(), agents=None,
-                   model=None):
+                   model=None, after=()):
     """The rules for a new task, checked here so the CLI and the UI form cannot drift apart. Raises ValueError.
 
     Returns the folder to store: ~ expanded and absolute, so a relative folder
@@ -43,7 +43,9 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
     A task with a model stays with one agent, since model names differ from program to program: it needs
     --to (or a follow-up's agent), and that agent must have a {model} word in its commands. A follow-up
     keeps the earlier task's model unless given another.
+    Each task in `after` must exist and not be cancelled, since a cancelled task is never done.
     """
+    check_after(conn, after)
     if strict and not (to or follows):
         raise ValueError("strict needs an agent")
     edit = edit or commit
@@ -73,19 +75,43 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
     return cwd
 
 
+def check_after(conn, after):
+    """The tasks a new one waits on, without repeats. Raises ValueError for one that is missing or cancelled.
+
+    No cycle can form: a task can only name tasks that already exist, and it
+    does not exist yet. A blocked task is accepted, since `reopen` can revive it.
+    """
+    after = list(dict.fromkeys(after or []))
+    for dep_id in after:
+        dep = get(conn, dep_id)
+        if dep is None:
+            raise ValueError(f"no task {dep_id}")
+        if dep["status"] == "cancelled":
+            raise ValueError(f"{dep_id} is cancelled, so it will never be done; reopen it first or wait on another task")
+    return after
+
+
+def waiting_on(conn, task_id):
+    """[(task ID, its status)] for each task this one still waits on, in the order they were named."""
+    return [(r["id"], r["status"]) for r in conn.execute(
+        "SELECT a.id, a.status FROM task_deps d JOIN tasks a ON a.id = d.after_id "
+        "WHERE d.task_id = ? AND a.status != 'done' ORDER BY d.rowid", (task_id,))]
+
+
 def follow_agent(conn, follows, earlier):
     """The agent a follow-up goes to when none is named: the one that last ran the earlier task."""
     return last_session(conn, follows)[0] or earlier["claimed_by"] or earlier["assignee"]
 
 
 def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
-            hold=False, fanout=None, model=None):
+            hold=False, fanout=None, model=None, after=None):
     """One task and its created event, with no transaction of its own: the caller commits.
 
     `add` uses it alone; `fan_out` uses it for every task of a group inside one
     transaction, so no task is ever on the board without its group.
     """
     edit = edit or commit  # committing the changes only makes sense if the agent may make them
+    after = check_after(conn, after)  # again, inside the transaction: a task may have been cancelled or deleted since
     if follows:
         earlier = get(conn, follows)
         if earlier is None:
@@ -106,9 +132,12 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
                 (task_id, title, body, cwd, to, int(strict), int(edit), int(commit), follows, int(hold), fanout,
                  model, by, t, t),
             )
+            conn.executemany("INSERT INTO task_deps (task_id, after_id) VALUES (?, ?)",
+                             [(task_id, dep_id) for dep_id in after])
             log(conn, task_id, by, CREATED, f"to={to or 'anyone'}{' (strict)' if strict else ''}"
                 f"{f', model {model}' if model else ''}, {level}"
-                f"{f', follows {follows}' if follows else ''}{', held for approval' if hold else ''}")
+                f"{f', follows {follows}' if follows else ''}{', after ' + ', '.join(after) if after else ''}"
+                f"{', held for approval' if hold else ''}")
             return task_id
         except sqlite3.IntegrityError as err:
             if "tasks.id" not in str(err) or attempt == 4:
@@ -116,9 +145,9 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
 
 
 def add(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
-        hold=False, fanout=None, model=None):
+        hold=False, fanout=None, model=None, after=None):
     with tx(conn):
-        return _insert(conn, title, body, to, strict, cwd, by, edit, commit, follows, hold, fanout, model)
+        return _insert(conn, title, body, to, strict, cwd, by, edit, commit, follows, hold, fanout, model, after)
 
 
 def claim(conn, task_id, agent, ttl=900, steal=False):
@@ -211,7 +240,8 @@ def siblings(conn, task_id):
         return []
     if not task["fanout"]:
         return [task]
-    return conn.execute("SELECT * FROM tasks WHERE fanout = ? ORDER BY created_at, rowid", (task["fanout"],)).fetchall()
+    return conn.execute(f"SELECT *, {waiting_sql()} AS waiting FROM tasks WHERE fanout = ? ORDER BY created_at, rowid",
+                        (task["fanout"],)).fetchall()
 
 
 def brief_hash(task):
@@ -281,7 +311,8 @@ def plan_delete(conn, task_ids):
 
     A task someone is running stays (one whose claim ran out may go, as with cancel).
     So does a task that a kept task follows, because a follow-up shows its earlier
-    task's result: to delete a follow chain, name every task in it.
+    task's result: to delete a follow chain, name every task in it. A task that a
+    kept task waits on (`--after`) stays too, for the same reason: name both.
     """
     t, keep, wanted = now(), {}, {}
     for task_id in dict.fromkeys(task_ids):
@@ -296,13 +327,14 @@ def plan_delete(conn, task_ids):
     while changed:  # dropping one task can make the task it follows stay too
         changed = False
         for task_id in list(wanted):
-            later = conn.execute("SELECT id FROM tasks WHERE follows = ? ORDER BY created_at, rowid",
-                                 (task_id,)).fetchall()
-            staying = [r["id"] for r in later if r["id"] not in wanted]
-            if staying:
-                keep[task_id] = f"{staying[0]} follows it"
-                del wanted[task_id]
-                changed = True
+            for how, sql in (("follows", "SELECT id FROM tasks WHERE follows = ? ORDER BY created_at, rowid"),
+                             ("waits on", "SELECT task_id AS id FROM task_deps WHERE after_id = ? ORDER BY rowid")):
+                staying = [r["id"] for r in conn.execute(sql, (task_id,)) if r["id"] not in wanted]
+                if staying:
+                    keep[task_id] = f"{staying[0]} {how} it"
+                    del wanted[task_id]
+                    changed = True
+                    break
     return list(wanted), keep
 
 
@@ -335,6 +367,7 @@ def delete(conn, task_ids, warn=None):
         for task_id in gone:
             conn.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
             conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+            conn.execute("DELETE FROM task_deps WHERE task_id = ? OR after_id = ?", (task_id, task_id))
     board = board_dir(conn)
     for task_id in gone:
         problem = remove_run_logs(board, task_id)

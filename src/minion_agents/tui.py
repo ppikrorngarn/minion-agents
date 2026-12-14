@@ -31,12 +31,12 @@ from .dispatcher import RUN_VAR, self_command
 from .forms import add_from_answers
 from .routing import is_up, set_down, set_up
 from .view import CHIP_ORDER, agent_status, ago, board_view, event_text, holder_of, latest_events, level_of, row_cells, \
-    stamp
+    stamp, waiting_text
 
-ICONS = {"running": "●", "STALE": "◐", "expired": "◌", "ready": "○", "held": "◇", "blocked": "✗", "done": "✓",
+ICONS = {"running": "●", "STALE": "◐", "expired": "◌", "ready": "○", "waiting": "…", "held": "◇", "blocked": "✗", "done": "✓",
          "cancelled": "–"}
 STATE_STYLE = {"running": "cyan", "blocked": "red", "expired": "yellow", "STALE": "bold yellow", "done": "green",
-               "ready": "", "held": "magenta", "cancelled": "dim"}
+               "ready": "", "waiting": "dim", "held": "magenta", "cancelled": "dim"}
 KIND_STYLE = {CREATED: "dim", CLAIMED: "cyan", NOTE: "yellow", DONE: "green", FAILED: "red",
               LIMITED: "yellow", BLOCKED: "red", COMMIT: "magenta", REOPENED: "cyan", RELEASED: "dim",
               BEAT: "dim", SESSION: "dim", APPROVED: "green", FAN_OUT: "dim", CANCELLED: "dim", HOOK: "red",
@@ -482,6 +482,8 @@ class TaskDetail(VerticalScroll):
             parts.append(f"{task['attempts']} failed attempt{'s' * (task['attempts'] != 1)}")
         if task["follows"]:
             parts.append(f"follows {task['follows']}")
+        if waiting_text(conn, task_id):
+            parts.append(f"waiting {waiting_text(conn, task_id)}")
         if task["fanout"]:
             parts.append(f"fan-out {task['fanout']}")
         if task["status"] == "ready" and task["held"]:
@@ -541,7 +543,7 @@ class TextScreen(ModalScreen):
 
 
 CHIP_STYLE = {"running": "black on cyan", "STALE": "black on yellow", "expired": "black on yellow",
-              "ready": "black on white", "held": "white on magenta", "blocked": "bold white on red", "done": "black on green",
+              "ready": "black on white", "waiting": "white on blue", "held": "white on magenta", "blocked": "bold white on red", "done": "black on green",
               "cancelled": "dim",
               "sandbox": "bold black on yellow", "filter": "bold black on magenta"}
 

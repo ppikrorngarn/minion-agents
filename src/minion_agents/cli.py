@@ -22,7 +22,7 @@ from .manage import add_agent, edit_agents, open_tasks, presets, remove_agent
 from .routing import agent_row, is_up, set_down, set_up
 from .setup import doctor, init
 from . import paths
-from .view import for_whom, level_of, list_tasks, parse_when, render_compare, render_status, render_task, shown_status, \
+from .view import for_whom, level_of, list_tasks, parse_when, render_compare, render_status, render_task, shown_status, waiting_text, \
     stamp, task_events
 
 PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")  # {LIKE_THIS} in a brief file, filled with --fill
@@ -88,6 +88,10 @@ def build_parser():
                     help="implies --edit: when the agent finishes, the dispatcher commits the files it changed (never pushes)")
     sp.add_argument("--follow", metavar="ID",
                     help="continue task ID's conversation: same agent and folder, resuming its session if it has one")
+    sp.add_argument("--after", action="append", default=[], metavar="ID",
+                    help="wait for task ID: nobody may take this task until ID is done; repeatable. Refused for a "
+                         "cancelled task, which never will be. For waiting on something outside the board "
+                         "(a merge, a review) use --hold and `minion-agents ok`")
     sp.add_argument("--hold", action="store_true",
                     help="nobody may take the task until a person runs `minion-agents ok <id>`; for work that acts outside the machine")
     sp.add_argument("--by", default=ME)
@@ -346,7 +350,7 @@ def cmd_add(a, conn):
     roots, agents = (cfg.roots, cfg.agents) if cfg else ([], {})
     try:
         for to in a.to or [None]:  # the same answer for every agent of a fan-out, apart from needs_cwd
-            folder = check_new_task(conn, to, a.strict, a.cwd, a.edit, a.commit, a.follow, roots, agents, a.model)
+            folder = check_new_task(conn, to, a.strict, a.cwd, a.edit, a.commit, a.follow, roots, agents, a.model, a.after)
     except ValueError as err:
         sys.exit(f"refused: {err}")
     if a.run and (a.edit or a.commit):
@@ -362,11 +366,11 @@ def cmd_add(a, conn):
     try:
         if len(a.to) > 1:
             ids = fan_out(conn, a.title, a.body, a.to, cwd=folder, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold,
-                          model=a.model)
+                          model=a.model, after=a.after)
             print("\n".join(ids))
         else:
             print(add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, folder, a.by, a.edit, a.commit,
-                      a.follow, a.hold, model=a.model))
+                      a.follow, a.hold, model=a.model, after=a.after))
     except ValueError as err:  # the task it follows was deleted since the check above
         sys.exit(f"refused: {err}")
 
@@ -380,7 +384,8 @@ def cmd_list(a, conn):
         who = for_whom(t)
         level = level_of(t)
         print(f"{t['id']:<{id_width}}  {shown_status(t):<8} {who:<14} {level:<6} {t['title']}"
-              + (f"  [{t['model']}]" if t["model"] else ""))
+              + (f"  [{t['model']}]" if t["model"] else "")
+              + (f"  (waiting {waiting_text(conn, t['id'])})" if shown_status(t) == "waiting" else ""))
 
 
 def cmd_show(a, conn):

@@ -434,6 +434,23 @@ class MigrationTest(Base):
         self.assertTrue({"follows", "held", "fanout"} <= {c["name"] for c in conn.execute("PRAGMA table_info(tasks)")})
         self.assertIn("'cancelled'", conn.execute("SELECT sql FROM sqlite_master WHERE name = 'tasks'").fetchone()["sql"])
 
+    def test_a_board_made_before_after_gains_the_deps_table(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace(db.DEPS_TABLE, ""))
+        old.execute("INSERT INTO tasks (id, title, created_by, created_at, updated_at) "
+                    "VALUES ('t_old1', 'kept', 'human', 1, 1)")
+        old.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION - 1}")
+        old.commit()
+        self.assertFalse(old.execute("SELECT 1 FROM sqlite_master WHERE name = 'task_deps'").fetchone())
+        old.close()
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+        late = board.add(conn, "late", after=["t_old1"])
+        self.assertIsNone(board.claim(conn, late, "alpha"))
+        self.assertEqual(db.get(conn, "t_old1")["title"], "kept")
+
     def test_a_board_at_the_last_version_runs_only_a_newly_added_step(self):
         spies = [mock.Mock(wraps=step) for step in db.MIGRATIONS]
         extra = mock.Mock()
@@ -466,6 +483,102 @@ class MigrationTest(Base):
         self.assertEqual(db.get(conn, "t_old1")["title"], "kept")
         self.assertIn("fanout", {c["name"] for c in conn.execute("PRAGMA table_info(tasks)")})
         self.assertTrue(path.with_name("old.db.before-cancel").exists())
+
+
+class AfterTest(Base):
+    """`after`: a task stays unclaimable until every task it names is done."""
+
+    def test_a_waiting_task_cannot_be_claimed_until_its_dependencies_are_done(self):
+        first = board.add(self.conn, "first")
+        second = board.add(self.conn, "second")
+        late = board.add(self.conn, "late", after=[first, second])
+        self.assertIsNone(board.claim(self.conn, late, "alpha"))
+        self.assertIsNone(board.claim(self.conn, late, "alpha", steal=True))
+        self.assertEqual(board.claim_next(self.conn, "alpha")[0], first)
+        board.done(self.conn, first, "alpha", "ok")
+        self.assertIsNone(board.claim(self.conn, late, "alpha"))  # second is still open
+        board.claim(self.conn, second, "alpha")
+        board.done(self.conn, second, "alpha", "ok")
+        self.assertTrue(board.claim(self.conn, late, "alpha"))
+
+    def test_next_skips_a_waiting_task_for_a_later_free_one(self):
+        first = board.add(self.conn, "first", to="beta")
+        board.add(self.conn, "waits", after=[first])
+        free = board.add(self.conn, "free")
+        self.assertEqual(board.claim_next(self.conn, "alpha")[0], free)
+        self.assertIsNone(board.claim_next(self.conn, "alpha"))
+
+    def test_a_dependency_must_exist_and_not_be_cancelled(self):
+        with self.assertRaisesRegex(ValueError, "no task t_nope"):
+            board.add(self.conn, "x", after=["t_nope"])
+        gone = board.add(self.conn, "gone")
+        board.cancel(self.conn, gone)
+        with self.assertRaisesRegex(ValueError, f"{gone} is cancelled"):
+            board.add(self.conn, "x", after=[gone])
+        with self.assertRaisesRegex(ValueError, "cancelled"):
+            board.check_new_task(self.conn, after=[gone])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 1)
+
+    def test_a_blocked_or_done_dependency_is_accepted(self):
+        blocked = board.add(self.conn, "blocked")
+        self.conn.execute("UPDATE tasks SET status = 'blocked' WHERE id = ?", (blocked,))
+        done = board.add(self.conn, "done")
+        self.conn.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (done,))
+        late = board.add(self.conn, "late", after=[blocked, done, done])
+        self.assertEqual(board.waiting_on(self.conn, late), [(blocked, "blocked")])
+
+    def test_a_dependency_that_is_cancelled_later_leaves_the_task_waiting_and_shown(self):
+        first = board.add(self.conn, "first")
+        late = board.add(self.conn, "late", after=[first])
+        board.cancel(self.conn, first)
+        self.assertIsNone(board.claim(self.conn, late, "alpha"))
+        self.assertEqual(view.shown_status(db.get(self.conn, late)), "waiting")
+        self.assertIn(f"waiting:  on {first} (cancelled)", view.render_task(self.conn, db.get(self.conn, late)))
+        board.reopen(self.conn, first)
+        board.claim(self.conn, first, "alpha")
+        board.done(self.conn, first, "alpha", "ok")
+        self.assertTrue(board.claim(self.conn, late, "alpha"))
+
+    def test_the_status_is_waiting_only_while_something_is_not_done(self):
+        first = board.add(self.conn, "first")
+        late = board.add(self.conn, "late", after=[first])
+        held = board.add(self.conn, "held", after=[first], hold=True)
+        self.assertEqual(view.shown_status(db.get(self.conn, late)), "waiting")
+        self.assertEqual(view.shown_status(db.get(self.conn, held)), "held")
+        self.assertEqual(view.shown_status(db.get(self.conn, first)), "ready")
+        board.claim(self.conn, first, "alpha")
+        board.done(self.conn, first, "alpha", "ok")
+        self.assertEqual(view.shown_status(db.get(self.conn, late)), "ready")
+
+    def test_hold_and_after_both_apply(self):
+        first = board.add(self.conn, "first")
+        late = board.add(self.conn, "late", after=[first], hold=True)
+        board.claim(self.conn, first, "alpha")
+        board.done(self.conn, first, "alpha", "ok")
+        self.assertIsNone(board.claim(self.conn, late, "alpha"))  # still held
+        board.approve(self.conn, late)
+        self.assertTrue(board.claim(self.conn, late, "alpha"))
+
+    def test_fan_out_takes_after_for_every_task(self):
+        first = board.add(self.conn, "first")
+        ids = board.fan_out(self.conn, "x", "brief", ["alpha", "beta"], after=[first])
+        self.assertEqual([board.waiting_on(self.conn, t) for t in ids], [[(first, "ready")]] * 2)
+
+    def test_a_task_that_is_waited_on_stays_unless_both_are_named(self):
+        first = board.add(self.conn, "first")
+        late = board.add(self.conn, "late", after=[first])
+        self.assertEqual(board.plan_delete(self.conn, [first]), ([], {first: f"{late} waits on it"}))
+        self.assertEqual(board.delete(self.conn, [late])[0], [late])  # the waiting one may go alone
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM task_deps").fetchone()[0], 0)
+        late = board.add(self.conn, "late", after=[first])
+        self.assertEqual(sorted(board.delete(self.conn, [first, late])[0]), sorted([first, late]))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM task_deps").fetchone()[0], 0)
+
+    def test_the_created_event_names_what_it_waits_on(self):
+        first = board.add(self.conn, "first")
+        late = board.add(self.conn, "late", after=[first])
+        text = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'created'", (late,)).fetchone()[0]
+        self.assertIn(f"after {first}", text)
 
 
 class HoldTest(Base):

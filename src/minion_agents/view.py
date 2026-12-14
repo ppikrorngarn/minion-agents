@@ -2,7 +2,8 @@
 import time
 from collections import Counter
 
-from .db import DONE, now
+from .board import waiting_on
+from .db import DONE, now, waiting_sql
 
 def stamp(t):
     return time.strftime("%m-%d %H:%M:%S", time.localtime(t))
@@ -24,8 +25,16 @@ def parse_when(text, end=False):
 def shown_status(task):
     if task["status"] == "ready" and task["held"]:
         return "held"
+    if task["status"] == "ready" and "waiting" in task.keys() and task["waiting"]:
+        return "waiting"  # a dependency that is cancelled or blocked keeps it here too: it is stuck, and show says on what
     expired = task["status"] == "running" and task["claim_expires"] < now()
     return "expired" if expired else task["status"]
+
+
+def waiting_text(conn, task_id):
+    """'on t_a, t_b (cancelled)': the tasks this one still waits on, with the status of any that is not ready. Empty if none."""
+    deps = waiting_on(conn, task_id)
+    return "on " + ", ".join(i if s == "ready" else f"{i} ({s})" for i, s in deps) if deps else ""
 
 
 def task_events(conn, task_id):
@@ -65,6 +74,8 @@ def render_task(conn, task):
              f"  folder:   {task['cwd'] or '-'}"]
     if task["follows"]:
         lines.append(f"  follows:  {task['follows']}")
+    if waiting_text(conn, task["id"]):
+        lines.append(f"  waiting:  {waiting_text(conn, task['id'])}; it runs when all of them are done")
     if task["fanout"]:
         lines.append(f"  fan-out:  {task['fanout']}; `minion-agents compare {task['id']}` shows every answer")
     lines.append(f"  attempts: {task['attempts']}")
@@ -108,7 +119,7 @@ def row_cells(task, state, t):
     return who, level, f"{ago(t - task['last_at'])} ago", left
 
 
-STATE_ORDER = ["STALE", "running", "expired", "ready", "held", "blocked", "done", "cancelled"]
+STATE_ORDER = ["STALE", "running", "expired", "ready", "waiting", "held", "blocked", "done", "cancelled"]
 CHIP_ORDER = ["running", "STALE"] + STATE_ORDER[2:]  # UI chips put running first; the status summary keeps STATE_ORDER
 FINISHED = "('done', 'cancelled')"  # statuses that leave the open list
 
@@ -123,7 +134,8 @@ def list_tasks(conn, show_all=False, since=None, until=None):
     if until:
         clauses.append("updated_at < :until"); params["until"] = until
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    return conn.execute(f"SELECT * FROM tasks {where} ORDER BY created_at, rowid", params).fetchall()
+    return conn.execute(f"SELECT *, {waiting_sql()} AS waiting FROM tasks {where} ORDER BY created_at, rowid",
+                        params).fetchall()
 
 
 def board_view(conn, stale_min=15, show_all=False):
@@ -134,7 +146,8 @@ def board_view(conn, stale_min=15, show_all=False):
     t = now()
     where = "" if show_all else f"WHERE status NOT IN {FINISHED} OR updated_at > :since"
     tasks = conn.execute(
-        "SELECT t.*, (SELECT MAX(at) FROM events e WHERE e.task_id = t.id) AS last_at FROM tasks t "
+        "SELECT t.*, (SELECT MAX(at) FROM events e WHERE e.task_id = t.id) AS last_at, "
+        f"{waiting_sql('t')} AS waiting FROM tasks t "
         f"{where} ORDER BY status IN {FINISHED}, created_at, rowid", {"since": t - 3600}).fetchall()
     id_width = max((len(task["id"]) for task in tasks), default=0)  # old and new IDs differ in length
     counts, rows = {}, []
@@ -170,7 +183,7 @@ def recent_events(conn, limit=5, width=100):
 
 def render_status(conn, stale_min=15, width=100, color=False):
     """The board as text: open tasks, tasks done in the last hour, resting agents, latest events."""
-    paint = {"running": "36", "ready": "0", "held": "35", "blocked": "31", "expired": "33", "STALE": "33;1", "done": "32",
+    paint = {"running": "36", "ready": "0", "waiting": "34", "held": "35", "blocked": "31", "expired": "33", "STALE": "33;1", "done": "32",
              "cancelled": "2"}
 
     def colored(text, key):

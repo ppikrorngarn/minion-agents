@@ -222,6 +222,7 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
         try:
             p = Pass(conn, agents, timeout, say, hooks, pool)
             p.pending = [row["id"] for row in free]  # oldest first; a failed task goes back to the front
+            listed = set(p.pending)
             while p.pending or p.running:
                 busy = Counter(agent for _, agent, *_ in p.running.values())
                 wake = None                    # when the earliest short rest a pending task waits on ends
@@ -270,6 +271,12 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
                     again = p.finish(future)
                     if again:
                         p.pending.insert(0, again)
+                # A task that waited on one just finished may be free now: run it in this pass, not the next.
+                for row in conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} AND id IN (SELECT task_id FROM task_deps) "
+                                        "ORDER BY created_at, rowid", {"now": now()}).fetchall():
+                    if row["id"] not in listed:
+                        listed.add(row["id"])
+                        p.pending.append(row["id"])
         except BaseException:  # Ctrl+C or SystemExit: the agents are in their own groups, stop them too
             stop_all()
             raise

@@ -34,12 +34,23 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 """
 
+# One row per `--after`: the task waits until the task it names is done. A table of its own, because a task may
+# wait on several. Rows go when either task is deleted (delete refuses to leave a waiting task without its target).
+DEPS_TABLE = """
+CREATE TABLE IF NOT EXISTS task_deps (
+    task_id  TEXT NOT NULL,
+    after_id TEXT NOT NULL,
+    PRIMARY KEY (task_id, after_id)
+);
+CREATE INDEX IF NOT EXISTS task_deps_after ON task_deps(after_id);
+"""
+
 EVENTS_INDEX = "CREATE INDEX IF NOT EXISTS events_task ON events(task_id, at)"  # board_view asks for the last event of every task
 
 # The REFERENCES on events.task_id is documentation only: PRAGMA foreign_keys
 # is left off (SQLite's default), which is also what lets widen_status drop
 # and rebuild tasks while the events rows keep pointing at it by name.
-SCHEMA = TASKS_TABLE + """
+SCHEMA = TASKS_TABLE + DEPS_TABLE + """
 CREATE TABLE IF NOT EXISTS events (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id TEXT NOT NULL REFERENCES tasks(id),
@@ -56,9 +67,16 @@ CREATE TABLE IF NOT EXISTS agents (
 """ + EVENTS_INDEX + ";"
 
 
+def waiting_sql(table="tasks"):
+    """SQL that is true while a task of `table` names a task that is not done yet."""
+    return (f"EXISTS (SELECT 1 FROM task_deps d JOIN tasks a ON a.id = d.after_id "
+            f"WHERE d.task_id = {table}.id AND a.status != 'done')")
+
+
 # A task is free when it is ready, or when its claim ran out (the agent died),
-# and nobody is holding it back for approval.
-CLAIMABLE = "held = 0 AND (status = 'ready' OR (status = 'running' AND claim_expires < :now))"
+# nobody is holding it back for approval, and every task it waits on is done.
+CLAIMABLE = ("held = 0 AND (status = 'ready' OR (status = 'running' AND claim_expires < :now)) "
+             f"AND NOT {waiting_sql()}")
 
 # Event kinds, named once: every write to the events table and every read of it uses these.
 CREATED = "created"
@@ -185,6 +203,7 @@ MIGRATIONS = [
     lambda conn, path: _add_column(conn, "fanout", "TEXT"),  # board made before fan-out
     widen_status,  # board made before `cancel`: the CHECK on status must be rebuilt
     lambda conn, path: _add_column(conn, "model", "TEXT"),  # board made before --model
+    lambda conn, path: [conn.execute(stmt) for stmt in DEPS_TABLE.split(";") if stmt.strip()],  # before --after
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 
@@ -218,4 +237,4 @@ def board_dir(conn):
 
 
 def get(conn, task_id):
-    return conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return conn.execute(f"SELECT *, {waiting_sql()} AS waiting FROM tasks WHERE id = ?", (task_id,)).fetchone()

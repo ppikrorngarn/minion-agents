@@ -694,5 +694,52 @@ class DeleteCliTest(Base):
             self.assertIn("a person's call", self.refused("delete", t, "--yes"))
         self.assertEqual(self.count(), 1)
 
+
+class AfterCliTest(Base):
+    """add --after, and how list and show say a task is waiting."""
+    cli = FanOutTest.cli
+    refused = FanOutTest.refused
+
+    def test_add_after_waits_and_list_and_show_say_on_what(self):
+        first = self.cli("add", "first").strip()
+        late = self.cli("add", "late", "--after", first).strip()
+        self.assertEqual(board.waiting_on(self.conn, late), [(first, "ready")])
+        listed = [line for line in self.cli("list").splitlines() if line.startswith(late)][0]
+        self.assertIn("waiting", listed)
+        self.assertIn(f"on {first}", listed)
+        self.assertIn(f"waiting:  on {first}", self.cli("show", late))
+        self.assertEqual(json.loads(self.cli("show", late, "--json"))["status"], "waiting")
+
+    def test_a_cancelled_dependency_is_shown_plainly(self):
+        first = self.cli("add", "first").strip()
+        late = self.cli("add", "late", "--after", first).strip()
+        self.cli("cancel", first)
+        self.assertIn(f"{first} (cancelled)", self.cli("show", late))
+        self.assertIn(f"{first} (cancelled)", [line for line in self.cli("list").splitlines() if line.startswith(late)][0])
+
+    def test_add_after_is_refused_for_a_missing_or_cancelled_task(self):
+        self.assertIn("no task t_nope", self.refused("add", "x", "--after", "t_nope"))
+        first = self.cli("add", "first").strip()
+        self.cli("cancel", first)
+        self.assertIn("cancelled", self.refused("add", "x", "--after", first))
+
+    def test_after_works_with_follow_hold_and_fan_out(self):
+        first = self.cli("add", "first", "--to", "alpha").strip()
+        other = self.cli("add", "other").strip()
+        late = self.cli("add", "late", "--follow", first, "--after", other, "--after", first, "--hold").strip()
+        self.assertEqual({d for d, _ in board.waiting_on(self.conn, late)}, {first, other})
+        self.assertEqual((db.get(self.conn, late)["follows"], db.get(self.conn, late)["held"]), (first, 1))
+        ids = self.cli("add", "both", "--to", "alpha", "--to", "beta", "--after", other).split()
+        self.assertEqual([board.waiting_on(self.conn, t) for t in ids], [[(other, "ready")]] * 2)
+
+    def test_delete_keeps_a_task_that_is_waited_on_unless_both_are_named(self):
+        first = self.cli("add", "first").strip()
+        late = self.cli("add", "late", "--after", first).strip()
+        self.assertIn(f"kept {first}: {late} waits on it", self.refused("delete", first, "--yes"))
+        self.assertIsNotNone(db.get(self.conn, first))
+        self.cli("delete", first, late, "--yes")
+        self.assertIsNone(db.get(self.conn, first))
+
+
 if __name__ == "__main__":
     unittest.main()

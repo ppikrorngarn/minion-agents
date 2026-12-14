@@ -181,7 +181,8 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   another agent as a read-only task to save the planner's tokens. Each step can
   go to a different agent, and `--follow ID` passes on the earlier result.
 - **Fan-out.** `--to` given twice or more makes one strict task per agent,
-  all with the same brief, grouped as a fan-out. `minion-agents compare <id>` prints
+  all with the same brief, grouped as a fan-out (`--after` applies to every
+  task of the group). `minion-agents compare <id>` prints
   every answer in the group one under another (`--json` for scripts). A
   fan-out cannot follow an earlier task, since a follow-up continues one
   agent's session.
@@ -210,6 +211,7 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   terminal to ask in. `--dry-run` only lists them. A task someone is running is
   kept, and so is a task that a kept task `--follow`s, since a follow-up shows
   its earlier task's result; to delete a follow chain, name every task in it.
+  A task that a kept task waits on with `--after` is kept the same way.
   Each kept task is named with the reason. Tasks of a fan-out group are not
   kept together: delete one and `compare` shows the others without it. A
   dispatcher pass that had listed a deleted task skips it, and a run that
@@ -581,6 +583,30 @@ task stays with that agent: it never fails over to another one. `add` refuses
 keeps the earlier task's model unless you give another. `show` and `list`
 print the model, and each `run` event records it. An agent that hits a limit
 rests for all its models.
+
+## Waiting for other tasks
+
+`--follow` passes an earlier task's result and session on, but the new task
+does not wait for it. `--after ID` does: the task cannot be taken, by the
+dispatcher, `next` or `claim`, until every task it names is done. Give it
+more than once to wait on several tasks.
+
+```bash
+minion-agents add "Write the migration" --edit --cwd ~/code/app
+minion-agents add "Review the migration" --after t_0e8ea7858s --to claude
+```
+
+`add` refuses an ID that does not exist and one that is cancelled, since a
+cancelled task never becomes done. `--after` works with `--follow`,
+`--hold`, `--model`, `--to` and fan-out, where every task of the group
+waits on the same tasks. A held task still needs `minion-agents ok` once its
+dependencies are done. A waiting task shows as `waiting` in `list`, `show`
+and the UI, with the tasks it waits on. If one of them is later cancelled or
+blocked, the task stays waiting and `show` says so (`waiting: on t_x
+(cancelled)`); `reopen` the dependency, or `cancel` the waiting task. A
+dispatcher pass starts a task as soon as its dependencies finish, in the same
+pass. Waiting on something outside the board, such as a merge or a review, is
+what `--hold` and `minion-agents ok` are for.
 
 ## Sessions and follow-ups
 
