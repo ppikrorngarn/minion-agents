@@ -40,6 +40,12 @@ def expand(raw):
     return agents
 
 
+def uses_model(spec):
+    """Whether any of the agent's commands has a {model} word, so a task may choose the model it runs."""
+    return any(isinstance(command, list) and any(isinstance(w, str) and "{model}" in w for w in command)
+               for key, command in spec.items() if key.startswith("cmd"))
+
+
 def splice(command, lists, where=""):
     words = []
     for word in command:

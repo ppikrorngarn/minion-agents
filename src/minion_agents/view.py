@@ -59,7 +59,8 @@ def render_task(conn, task):
     may = "read only" if level == "read" else "edit files in its folder"
     lines = [f"{task['id']}  {task['title']}",
              f"  status:   {shown_status(task)}" + (f" (held by {task['claimed_by']})" if task["status"] == "running" else ""),
-             f"  for:      {task['assignee'] or 'anyone'}{' (strict)' if task['strict'] else ''}",
+             f"  for:      {task['assignee'] or 'anyone'}{' (strict)' if task['strict'] else ''}"
+             + (f", model {task['model']}" if task["model"] else ""),
              f"  may:      {may}{'; the dispatcher commits the changes' if level == 'commit' else ''}",
              f"  folder:   {task['cwd'] or '-'}"]
     if task["follows"]:

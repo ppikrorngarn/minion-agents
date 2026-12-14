@@ -9,7 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 from unittest import mock
-from minion_agents import board, cli, db, dispatcher, runner
+from minion_agents import board, cli, config, db, dispatcher, runner
 from tests.support import BROKEN, ECHO, OK, PY, Base
 
 
@@ -452,6 +452,64 @@ class SessionTest(Base):
             cli.main(["add", "follow-up", "--follow", first, "--strict"])
         task = db.get(self.conn, out.getvalue().strip())
         self.assertEqual((task["assignee"], task["strict"], task["follows"]), ("alpha", 1, first))
+
+
+# An agent whose commands name the model: it prints the model it was given.
+MODELLED = {"cmd": [PY, "-c", "import sys; print('ran ' + sys.argv[1])", "{model}"], "model": "small"}
+
+
+class ModelTest(Base):
+    """A task may name the model its agent runs; the task then stays with that agent."""
+
+    def add(self, *args):
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), \
+                mock.patch.object(cli, "load_config", lambda: config.parse({"alpha": MODELLED, "beta": OK})), \
+                mock.patch.object(cli.paths, "agents_file", lambda: Path(self.tmp.name) / "agents.json"), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            (Path(self.tmp.name) / "agents.json").touch()
+            try:
+                cli.main(["add", *args])
+            except SystemExit as exit:
+                return None, str(exit)
+        return out.getvalue().strip(), err.getvalue()
+
+    def test_the_task_model_fills_the_command_and_the_run_line(self):
+        t = board.add(self.conn, "big one", to="alpha", model="large")
+        self.assertEqual((db.get(self.conn, t)["model"], db.get(self.conn, t)["strict"]), ("large", 1))
+        self.dispatch({"alpha": MODELLED, "beta": OK})
+        self.assertEqual(db.get(self.conn, t)["result"], "ran large")
+        run = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'run'", (t,)).fetchone()
+        self.assertIn("model=large", run["text"])
+
+    def test_a_task_without_a_model_gets_the_agent_default(self):
+        t = board.add(self.conn, "usual", to="alpha")
+        self.dispatch({"alpha": MODELLED})
+        self.assertEqual(db.get(self.conn, t)["result"], "ran small")
+
+    def test_a_follow_up_keeps_the_model_unless_given_another(self):
+        first = board.add(self.conn, "first", to="alpha", model="large")
+        same = board.add(self.conn, "same", follows=first)
+        other = board.add(self.conn, "other", follows=first, model="medium")
+        self.assertEqual([db.get(self.conn, t)["model"] for t in (same, other)], ["large", "medium"])
+        self.assertEqual([db.get(self.conn, t)["strict"] for t in (same, other)], [1, 1])
+
+    def test_model_needs_to(self):
+        self.assertEqual(self.add("x", "--model", "large"),
+                         (None, "refused: a task with a model needs --to: model names differ from program to program"))
+
+    def test_model_refused_for_an_agent_without_the_model_word(self):
+        self.assertEqual(self.add("x", "--to", "beta", "--model", "large"),
+                         (None, "refused: beta has no {model} in its commands, so it cannot run the model a task names"))
+
+    def test_add_stores_the_model_and_makes_the_task_strict(self):
+        task_id, _ = self.add("x", "--to", "alpha", "--model", "large")
+        self.assertEqual((db.get(self.conn, task_id)["model"], db.get(self.conn, task_id)["strict"]), ("large", 1))
+
+    def test_an_agent_with_the_model_word_needs_a_default(self):
+        no_default = {"cmd": MODELLED["cmd"]}
+        self.assertEqual(config.problems({"alpha": no_default}),
+                         ['alpha: a command uses {model}, so the agent needs a default "model" for tasks that name none'])
+        self.assertEqual(config.problems({"alpha": MODELLED}), [])
 
 
 if __name__ == "__main__":

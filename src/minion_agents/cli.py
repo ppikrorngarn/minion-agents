@@ -80,6 +80,8 @@ def build_parser():
                     help="agent this task is for; others take it only if that agent fails. "
                          "Given twice or more: one strict task per agent with the same brief (see compare)")
     sp.add_argument("--strict", action="store_true", help="with --to: never reroute, wait for that agent")
+    sp.add_argument("--model", help="with --to: the model that agent runs, filled into {model} in its commands; "
+                         "the task never moves to another agent. A --follow task keeps the earlier one's model")
     sp.add_argument("--cwd", help="folder the agent starts in")
     sp.add_argument("--edit", action="store_true", help="let the agent change files in that folder (default: read-only)")
     sp.add_argument("--commit", action="store_true",
@@ -344,7 +346,7 @@ def cmd_add(a, conn):
     roots, agents = (cfg.roots, cfg.agents) if cfg else ([], {})
     try:
         for to in a.to or [None]:  # the same answer for every agent of a fan-out, apart from needs_cwd
-            folder = check_new_task(conn, to, a.strict, a.cwd, a.edit, a.commit, a.follow, roots, agents)
+            folder = check_new_task(conn, to, a.strict, a.cwd, a.edit, a.commit, a.follow, roots, agents, a.model)
     except ValueError as err:
         sys.exit(f"refused: {err}")
     if a.run and (a.edit or a.commit):
@@ -359,11 +361,12 @@ def cmd_add(a, conn):
             print(f"held: an edit task added from inside task {a.run} waits for `minion-agents ok`", file=sys.stderr)
     try:
         if len(a.to) > 1:
-            ids = fan_out(conn, a.title, a.body, a.to, cwd=folder, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold)
+            ids = fan_out(conn, a.title, a.body, a.to, cwd=folder, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold,
+                          model=a.model)
             print("\n".join(ids))
         else:
             print(add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, folder, a.by, a.edit, a.commit,
-                      a.follow, a.hold))
+                      a.follow, a.hold, model=a.model))
     except ValueError as err:  # the task it follows was deleted since the check above
         sys.exit(f"refused: {err}")
 
@@ -376,7 +379,8 @@ def cmd_list(a, conn):
     for t in [] if a.json else tasks:
         who = for_whom(t)
         level = level_of(t)
-        print(f"{t['id']:<{id_width}}  {shown_status(t):<8} {who:<14} {level:<6} {t['title']}")
+        print(f"{t['id']:<{id_width}}  {shown_status(t):<8} {who:<14} {level:<6} {t['title']}"
+              + (f"  [{t['model']}]" if t["model"] else ""))
 
 
 def cmd_show(a, conn):

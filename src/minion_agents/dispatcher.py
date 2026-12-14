@@ -6,7 +6,7 @@ import time
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
-from .agents import outside_roots
+from .agents import outside_roots, uses_model
 from .board import attempt_number, claim, done, last_session, release, remove_run_logs
 from .config import load_config
 from .db import BLOCKED, CLAIMABLE, COMMIT, DONE, FAILED, HOOK, LIMITED, RUN, SESSION, board_dir, get, log, now, tx
@@ -122,7 +122,8 @@ class Pass:
         future = self.pool.submit(run_agent, cmd, spec.get("reply", "stdout"),
                                   build_prompt(conn, task, agent, cwd, resuming=bool(session)), cwd, self.board,
                                   limit, session, spec.get("session"), trace, spec.get("usage"),
-                                  {**os.environ, RUN_VAR: task_id})
+                                  {**os.environ, RUN_VAR: task_id},
+                                  (task["model"] or spec.get("model")) if uses_model(spec) else None)
         self.running[future] = (task_id, agent, token, before)
         return True
 

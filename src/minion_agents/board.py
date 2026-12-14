@@ -5,7 +5,7 @@ import secrets
 import shutil
 import sqlite3
 
-from .agents import outside_roots
+from .agents import outside_roots, uses_model
 from .db import APPROVED, BEAT, CANCELLED, CLAIMABLE, CLAIMED, CREATED, DONE, FAILED, FAILED_BEFORE_REOPEN, FAN_OUT, \
     LIMITED, NOTE, RELEASED, REOPENED, SESSION, board_dir, get, log, now, tx
 
@@ -28,7 +28,8 @@ def new_task_id(t=None):
     return "t_" + stamp + "".join(secrets.choice(ID_ALPHABET) for _ in range(4))
 
 
-def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=False, follows=None, roots=(), agents=None):
+def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=False, follows=None, roots=(), agents=None,
+                   model=None):
     """The rules for a new task, checked here so the CLI and the UI form cannot drift apart. Raises ValueError.
 
     Returns the folder to store: ~ expanded and absolute, so a relative folder
@@ -39,6 +40,9 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
     agent's usual folder, which an edit task never starts in.
     `agents` is agents.json's agents, when there is one: a task sent to an agent
     with "needs_cwd" must have a folder.
+    A task with a model stays with one agent, since model names differ from program to program: it needs
+    --to (or a follow-up's agent), and that agent must have a {model} word in its commands. A follow-up
+    keeps the earlier task's model unless given another.
     """
     if strict and not (to or follows):
         raise ValueError("strict needs an agent")
@@ -51,8 +55,13 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
             raise ValueError(f"no task {follows}")
         cwd = cwd or earlier["cwd"]
         to = to or follow_agent(conn, follows, earlier)
+        model = model or earlier["model"]
         if edit and not cwd:
             raise ValueError(f"an edit task needs a folder, and {follows} has none to continue in; add it with --cwd")
+    if model and not to:
+        raise ValueError("a task with a model needs --to: model names differ from program to program")
+    if model and agents and not uses_model(agents.get(to) or {}):
+        raise ValueError(f"{to} has no {{model}} in its commands, so it cannot run the model a task names")
     if cwd:
         cwd = os.path.abspath(os.path.expanduser(cwd))
         if edit:
@@ -70,7 +79,7 @@ def follow_agent(conn, follows, earlier):
 
 
 def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
-            hold=False, fanout=None):
+            hold=False, fanout=None, model=None):
     """One task and its created event, with no transaction of its own: the caller commits.
 
     `add` uses it alone; `fan_out` uses it for every task of a group inside one
@@ -84,6 +93,8 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
         # Continue with the agent that last ran the earlier task, in the same folder, unless told otherwise.
         to = to or follow_agent(conn, follows, earlier)
         cwd = cwd or earlier["cwd"]
+        model = model or earlier["model"]
+    strict = strict or bool(model)  # another agent would not know the model's name
     level = "edit, commit" if commit else "edit" if edit else "read-only"
     for attempt in range(5):
         t = now()
@@ -91,11 +102,12 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
         try:
             conn.execute(
                 "INSERT INTO tasks (id, title, body, cwd, assignee, strict, edit, commit_changes, follows, held, "
-                "fanout, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "fanout, model, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (task_id, title, body, cwd, to, int(strict), int(edit), int(commit), follows, int(hold), fanout,
-                 by, t, t),
+                 model, by, t, t),
             )
-            log(conn, task_id, by, CREATED, f"to={to or 'anyone'}{' (strict)' if strict else ''}, {level}"
+            log(conn, task_id, by, CREATED, f"to={to or 'anyone'}{' (strict)' if strict else ''}"
+                f"{f', model {model}' if model else ''}, {level}"
                 f"{f', follows {follows}' if follows else ''}{', held for approval' if hold else ''}")
             return task_id
         except sqlite3.IntegrityError as err:
@@ -104,9 +116,9 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
 
 
 def add(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
-        hold=False, fanout=None):
+        hold=False, fanout=None, model=None):
     with tx(conn):
-        return _insert(conn, title, body, to, strict, cwd, by, edit, commit, follows, hold, fanout)
+        return _insert(conn, title, body, to, strict, cwd, by, edit, commit, follows, hold, fanout, model)
 
 
 def claim(conn, task_id, agent, ttl=900, steal=False):

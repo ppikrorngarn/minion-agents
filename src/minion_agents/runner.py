@@ -216,7 +216,7 @@ def find_session(session_re, proc):
 
 
 def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=None, trace=None, usage=None,
-              env=None):
+              env=None, model=None):
     """Start one agent and wait. Returns (ok, reply or error text, session ID or None, run line).
 
     The run line says how the run went, for the board: seconds, exit code,
@@ -230,16 +230,17 @@ def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=N
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "reply.txt"
         stdin = prompt if not any("{prompt}" in part for part in cmd) else None
-        cmd = [part.format(prompt=prompt, cwd=cwd, out=out, board=board, session=session or "") for part in cmd]
+        cmd = [part.format(prompt=prompt, cwd=cwd, out=out, board=board, session=session or "", model=model or "")
+               for part in cmd]
         started, mono = time.time(), time.monotonic()
         try:
             proc = start_and_wait(cmd, cwd, timeout, env, stdin)
         except subprocess.TimeoutExpired as err:
             write_trace(trace, cmd, cwd, started, mono, err, f"timed out after {timeout}s", stdin)
-            return False, f"timed out after {timeout}s", session, run_line(mono, None, "", trace)
+            return False, f"timed out after {timeout}s", session, run_line(mono, None, "", trace, model)
         except OSError as err:
             write_trace(trace, cmd, cwd, started, mono, None, str(err), stdin)
-            return False, str(err), session, run_line(mono, None, "", trace)
+            return False, str(err), session, run_line(mono, None, "", trace, model)
         ok, reply = read_reply(mode, proc, out, session_re)
         found = find_session(session_re, proc)
     # The session ID is for the board, which resumes it later, so it must come from the program, not from
@@ -249,7 +250,7 @@ def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=N
         found = session
     elif found and reply and found in reply:
         found = None
-    line = run_line(mono, proc.returncode, usage_line(usage, proc.stdout + "\n" + proc.stderr), trace)
+    line = run_line(mono, proc.returncode, usage_line(usage, proc.stdout + "\n" + proc.stderr), trace, model)
     if ok and reply:
         write_trace(trace, cmd, cwd, started, mono, proc, "done", stdin)
         return True, reply, found, line
@@ -260,8 +261,10 @@ def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=N
     return False, (detail or f"exit code {proc.returncode}")[-2000:], found, line
 
 
-def run_line(mono, returncode, usage, trace):
+def run_line(mono, returncode, usage, trace, model=None):
     parts = [f"{time.monotonic() - mono:.0f}s", f"exit={returncode if returncode is not None else '-'}"]
+    if model:
+        parts.append(f"model={model}")
     if usage:
         parts.append(usage)
     if trace is not None:

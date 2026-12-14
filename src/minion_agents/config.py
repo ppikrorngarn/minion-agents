@@ -11,9 +11,9 @@ import string
 from collections import namedtuple
 
 from . import paths
-from .agents import HOOK_FIELDS, HOOKS, expand, hooks_of, roots_of
+from .agents import HOOK_FIELDS, HOOKS, expand, hooks_of, roots_of, uses_model
 
-KNOWN_FIELDS = {"prompt", "cwd", "out", "board", "session"}
+KNOWN_FIELDS = {"prompt", "cwd", "out", "board", "session", "model"}
 COMMAND_KEYS = ("cmd", "cmd_edit", "cmd_resume", "cmd_edit_resume")
 
 Config = namedtuple("Config", "agents hooks roots")
@@ -117,6 +117,10 @@ def agent_problems(name, spec):
             found.append(f"{name}.{key}: must be a list of strings")
             continue
         found += placeholder_problems(command, KNOWN_FIELDS, f"{name}.{key}")
+    if "model" in spec and not (isinstance(spec["model"], str) and spec["model"].strip()):
+        found.append(f"{name}: model must be a model name, not {spec['model']!r}")
+    elif uses_model(spec) and "model" not in spec:
+        found.append(f'{name}: a command uses {{model}}, so the agent needs a default "model" for tasks that name none')
     reply = spec.get("reply", "stdout")
     if not (reply in ("stdout", "file") or (isinstance(reply, str) and reply.startswith("json:") and len(reply) > 5)):
         found.append(f"{name}: reply must be stdout, file or json:<key>, not {reply!r}")

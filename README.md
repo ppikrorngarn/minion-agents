@@ -529,6 +529,8 @@ Optional keys:
   `cwd`. This is about what the dispatcher starts: an agent that takes a task
   by hand with `next --as` is not checked.
 - `usage`: `{label: pattern}`; see "What a run printed".
+- `model`: the model this agent runs when a task names none. Required when a
+  command uses `{model}`; see "Choosing the model per task".
 - `timeout`: seconds one run of this agent may take. It replaces
   `dispatch --timeout` for this agent, and the claim lasts a minute longer
   than it. Give a slow agent its own, for example `"timeout": 1800`,
@@ -554,6 +556,31 @@ With it set, an edit or commit task with a `--cwd` outside every root is
 refused by `minion-agents add` and the UI's add form alike, and an edit task
 that reaches the board anyway is blocked by the dispatcher instead of run.
 Without it, any folder goes.
+
+## Choosing the model per task
+
+One agent can run several models of its program. Put `{model}` in its
+commands and give it a default:
+
+```json
+"claude": {
+  "cmd": ["claude", "-p", "--model", "{model}", "{prompt}"],
+  "model": "sonnet"
+}
+```
+
+A task runs the default unless it names another with `--model`:
+
+```bash
+minion-agents add "Hard design call" --to claude --model opus
+```
+
+Each program has its own model names, so `--model` goes with `--to`, and the
+task stays with that agent: it never fails over to another one. `add` refuses
+`--model` for an agent whose commands have no `{model}`. A `--follow` task
+keeps the earlier task's model unless you give another. `show` and `list`
+print the model, and each `run` event records it. An agent that hits a limit
+rests for all its models.
 
 ## Sessions and follow-ups
 

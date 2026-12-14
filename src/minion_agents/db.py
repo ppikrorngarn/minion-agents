@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     follows       TEXT,
     held          INTEGER NOT NULL DEFAULT 0,
     fanout        TEXT,
+    model         TEXT,
     status        TEXT NOT NULL DEFAULT 'ready'
                   CHECK (status IN ('ready', 'running', 'done', 'blocked', 'cancelled')),
     claimed_by    TEXT,
@@ -183,6 +184,7 @@ MIGRATIONS = [
     lambda conn, path: _add_column(conn, "held", "INTEGER NOT NULL DEFAULT 0"),  # board made before --hold
     lambda conn, path: _add_column(conn, "fanout", "TEXT"),  # board made before fan-out
     widen_status,  # board made before `cancel`: the CHECK on status must be rebuilt
+    lambda conn, path: _add_column(conn, "model", "TEXT"),  # board made before --model
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 
