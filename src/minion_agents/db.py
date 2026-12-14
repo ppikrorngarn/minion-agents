@@ -45,12 +45,26 @@ CREATE TABLE IF NOT EXISTS task_deps (
 CREATE INDEX IF NOT EXISTS task_deps_after ON task_deps(after_id);
 """
 
+# One row per `--until`: a shell command a person gave, run by the dispatcher. passed_at is set once it exits 0
+# (or when `ok` releases it by hand) and the check never runs again; the last_* columns say how the latest try went.
+CHECKS_TABLE = """
+CREATE TABLE IF NOT EXISTS task_checks (
+    task_id     TEXT NOT NULL,
+    cmd         TEXT NOT NULL,
+    passed_at   REAL,
+    last_exit   INTEGER,
+    last_line   TEXT NOT NULL DEFAULT '',
+    last_run_at REAL,
+    PRIMARY KEY (task_id, cmd)
+);
+"""
+
 EVENTS_INDEX = "CREATE INDEX IF NOT EXISTS events_task ON events(task_id, at)"  # board_view asks for the last event of every task
 
 # The REFERENCES on events.task_id is documentation only: PRAGMA foreign_keys
 # is left off (SQLite's default), which is also what lets widen_status drop
 # and rebuild tasks while the events rows keep pointing at it by name.
-SCHEMA = TASKS_TABLE + DEPS_TABLE + """
+SCHEMA = TASKS_TABLE + DEPS_TABLE + CHECKS_TABLE + """
 CREATE TABLE IF NOT EXISTS events (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id TEXT NOT NULL REFERENCES tasks(id),
@@ -67,16 +81,26 @@ CREATE TABLE IF NOT EXISTS agents (
 """ + EVENTS_INDEX + ";"
 
 
-def waiting_sql(table="tasks"):
+def open_deps_sql(table="tasks"):
     """SQL that is true while a task of `table` names a task that is not done yet."""
     return (f"EXISTS (SELECT 1 FROM task_deps d JOIN tasks a ON a.id = d.after_id "
             f"WHERE d.task_id = {table}.id AND a.status != 'done')")
 
 
-# A task is free when it is ready, or when its claim ran out (the agent died),
-# nobody is holding it back for approval, and every task it waits on is done.
-CLAIMABLE = ("held = 0 AND (status = 'ready' OR (status = 'running' AND claim_expires < :now)) "
-             f"AND NOT {waiting_sql()}")
+def open_checks_sql(table="tasks"):
+    """SQL that is true while a task of `table` has an --until check that has not passed."""
+    return f"EXISTS (SELECT 1 FROM task_checks c WHERE c.task_id = {table}.id AND c.passed_at IS NULL)"
+
+
+def waiting_sql(table="tasks"):
+    """SQL that is true while a task of `table` waits on another task or on a check."""
+    return f"({open_deps_sql(table)} OR {open_checks_sql(table)})"
+
+
+# A task is free when it is ready, or when its claim ran out (the agent died), and nobody is holding it
+# back for approval. It is claimable when, besides, every task and check it waits on is done.
+FREE = "held = 0 AND (status = 'ready' OR (status = 'running' AND claim_expires < :now))"
+CLAIMABLE = f"{FREE} AND NOT {waiting_sql()}"
 
 # Event kinds, named once: every write to the events table and every read of it uses these.
 CREATED = "created"
@@ -204,6 +228,7 @@ MIGRATIONS = [
     widen_status,  # board made before `cancel`: the CHECK on status must be rebuilt
     lambda conn, path: _add_column(conn, "model", "TEXT"),  # board made before --model
     lambda conn, path: [conn.execute(stmt) for stmt in DEPS_TABLE.split(";") if stmt.strip()],  # before --after
+    lambda conn, path: [conn.execute(stmt) for stmt in CHECKS_TABLE.split(";") if stmt.strip()],  # before --until
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 

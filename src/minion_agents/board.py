@@ -29,7 +29,7 @@ def new_task_id(t=None):
 
 
 def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=False, follows=None, roots=(), agents=None,
-                   model=None, after=()):
+                   model=None, after=(), until=()):
     """The rules for a new task, checked here so the CLI and the UI form cannot drift apart. Raises ValueError.
 
     Returns the folder to store: ~ expanded and absolute, so a relative folder
@@ -46,6 +46,7 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
     Each task in `after` must exist and not be cancelled, since a cancelled task is never done.
     """
     check_after(conn, after)
+    check_until(until)
     if strict and not (to or follows):
         raise ValueError("strict needs an agent")
     edit = edit or commit
@@ -91,6 +92,14 @@ def check_after(conn, after):
     return after
 
 
+def check_until(until):
+    """The checks a new task waits on, without repeats. Raises ValueError for a blank one."""
+    checks = [c.strip() for c in until or []]
+    if not all(checks):
+        raise ValueError("--until needs a command")
+    return list(dict.fromkeys(checks))
+
+
 def waiting_on(conn, task_id):
     """[(task ID, its status)] for each task this one still waits on, in the order they were named."""
     return [(r["id"], r["status"]) for r in conn.execute(
@@ -104,13 +113,14 @@ def follow_agent(conn, follows, earlier):
 
 
 def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
-            hold=False, fanout=None, model=None, after=None):
+            hold=False, fanout=None, model=None, after=None, until=None):
     """One task and its created event, with no transaction of its own: the caller commits.
 
     `add` uses it alone; `fan_out` uses it for every task of a group inside one
     transaction, so no task is ever on the board without its group.
     """
     edit = edit or commit  # committing the changes only makes sense if the agent may make them
+    until = check_until(until)
     after = check_after(conn, after)  # again, inside the transaction: a task may have been cancelled or deleted since
     if follows:
         earlier = get(conn, follows)
@@ -134,6 +144,7 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
             )
             conn.executemany("INSERT INTO task_deps (task_id, after_id) VALUES (?, ?)",
                              [(task_id, dep_id) for dep_id in after])
+            conn.executemany("INSERT INTO task_checks (task_id, cmd) VALUES (?, ?)", [(task_id, cmd) for cmd in until])
             log(conn, task_id, by, CREATED, f"to={to or 'anyone'}{' (strict)' if strict else ''}"
                 f"{f', model {model}' if model else ''}, {level}"
                 f"{f', follows {follows}' if follows else ''}{', after ' + ', '.join(after) if after else ''}"
@@ -145,9 +156,9 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
 
 
 def add(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
-        hold=False, fanout=None, model=None, after=None):
+        hold=False, fanout=None, model=None, after=None, until=None):
     with tx(conn):
-        return _insert(conn, title, body, to, strict, cwd, by, edit, commit, follows, hold, fanout, model, after)
+        return _insert(conn, title, body, to, strict, cwd, by, edit, commit, follows, hold, fanout, model, after, until)
 
 
 def claim(conn, task_id, agent, ttl=900, steal=False):
@@ -250,14 +261,18 @@ def brief_hash(task):
 
 
 def approve(conn, task_id, by=ME):
-    """Let a held task run. Returns False if the task is not held."""
+    """Let a held task run, and pass its pending --until checks by hand. Returns False if it had neither."""
     with tx(conn):
         task = get(conn, task_id)
-        ok = conn.execute("UPDATE tasks SET held = 0, updated_at = ? WHERE id = ? AND held = 1",
-                          (now(), task_id)).rowcount == 1
-        if ok:
-            log(conn, task_id, by, APPROVED, f"brief {brief_hash(task)}")
-    return ok
+        t = now()
+        released = conn.execute("UPDATE tasks SET held = 0, updated_at = ? WHERE id = ? AND held = 1",
+                                (t, task_id)).rowcount == 1
+        passed = conn.execute("UPDATE task_checks SET passed_at = ? WHERE task_id = ? AND passed_at IS NULL",
+                              (t, task_id)).rowcount
+        if released or passed:
+            log(conn, task_id, by, APPROVED, f"brief {brief_hash(task)}"
+                + (f", {passed} check{'s' * (passed != 1)} released by hand" if passed else ""))
+    return bool(released or passed)
 
 
 def cancel(conn, task_id, by=ME, reason=""):
@@ -368,6 +383,7 @@ def delete(conn, task_ids, warn=None):
             conn.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
             conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             conn.execute("DELETE FROM task_deps WHERE task_id = ? OR after_id = ?", (task_id, task_id))
+            conn.execute("DELETE FROM task_checks WHERE task_id = ?", (task_id,))
     board = board_dir(conn)
     for task_id in gone:
         problem = remove_run_logs(board, task_id)

@@ -92,6 +92,10 @@ def build_parser():
                     help="wait for task ID: nobody may take this task until ID is done; repeatable. Refused for a "
                          "cancelled task, which never will be. For waiting on something outside the board "
                          "(a merge, a review) use --hold and `minion-agents ok`")
+    sp.add_argument("--until", action="append", default=[], metavar="COMMAND",
+                    help="wait until this shell command exits 0; repeatable, all must pass. The dispatcher runs it as you, "
+                         "once per pass (60 s limit), for a task that is otherwise free, and a pass keeps it for good. "
+                         "`minion-agents ok <id>` releases it by hand. Refused inside a run: it is a person's call")
     sp.add_argument("--hold", action="store_true",
                     help="nobody may take the task until a person runs `minion-agents ok <id>`; for work that acts outside the machine")
     sp.add_argument("--by", default=ME)
@@ -136,7 +140,7 @@ def build_parser():
                     help="with --finished or --all: only tasks last changed before DATE (local; a bare date means its start)")
     sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and stop")
     sp.add_argument("--yes", action="store_true", help="do not ask; needed when there is no terminal to ask in")
-    sp = cmd("ok", "approve a task added with --hold, so an agent may take it", cmd_ok, task=True)
+    sp = cmd("ok", "approve a task added with --hold, or pass its --until checks by hand, so an agent may take it", cmd_ok, task=True)
     sp.add_argument("--by", default=ME)
     sp = cmd("agents", "show which agents the dispatcher can start", cmd_agents)
     sp.add_argument("--expanded", action="store_true", help="also print every command, with $lists filled in")
@@ -346,11 +350,14 @@ def after_remove(name):
 
 
 def cmd_add(a, conn):
+    if a.run and a.until:  # the check runs as the person, outside any agent's limits
+        sys.exit(f"refused: --until runs a command as you, which is a person's call, and this command runs inside task {a.run}, "
+                 f"started by the dispatcher")
     cfg = load_config() if paths.agents_file().exists() else None  # no file yet: any folder goes
     roots, agents = (cfg.roots, cfg.agents) if cfg else ([], {})
     try:
         for to in a.to or [None]:  # the same answer for every agent of a fan-out, apart from needs_cwd
-            folder = check_new_task(conn, to, a.strict, a.cwd, a.edit, a.commit, a.follow, roots, agents, a.model, a.after)
+            folder = check_new_task(conn, to, a.strict, a.cwd, a.edit, a.commit, a.follow, roots, agents, a.model, a.after, a.until)
     except ValueError as err:
         sys.exit(f"refused: {err}")
     if a.run and (a.edit or a.commit):
@@ -366,11 +373,11 @@ def cmd_add(a, conn):
     try:
         if len(a.to) > 1:
             ids = fan_out(conn, a.title, a.body, a.to, cwd=folder, by=a.by, edit=a.edit, commit=a.commit, hold=a.hold,
-                          model=a.model, after=a.after)
+                          model=a.model, after=a.after, until=a.until)
             print("\n".join(ids))
         else:
             print(add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, folder, a.by, a.edit, a.commit,
-                      a.follow, a.hold, model=a.model, after=a.after))
+                      a.follow, a.hold, model=a.model, after=a.after, until=a.until))
     except ValueError as err:  # the task it follows was deleted since the check above
         sys.exit(f"refused: {err}")
 
@@ -483,7 +490,7 @@ def cmd_delete(a, conn):
 
 def cmd_ok(a, conn):
     need(get(conn, a.id), f"no task {a.id}")
-    need(approve(conn, a.id, a.by), f"{a.id} is not held")
+    need(approve(conn, a.id, a.by), f"{a.id} is not held and waits on no check")
     print(f"approved {a.id}; the next dispatch may run it")
 
 

@@ -605,8 +605,36 @@ and the UI, with the tasks it waits on. If one of them is later cancelled or
 blocked, the task stays waiting and `show` says so (`waiting: on t_x
 (cancelled)`); `reopen` the dependency, or `cancel` the waiting task. A
 dispatcher pass starts a task as soon as its dependencies finish, in the same
-pass. Waiting on something outside the board, such as a merge or a review, is
-what `--hold` and `minion-agents ok` are for.
+pass. Waiting on something outside the board, such as a merge, is what `--until`
+is for (next section); a review is what `--hold` and `minion-agents ok` are for.
+
+## Waiting on an outside check
+
+`--until COMMAND` waits for something the board cannot see. The task cannot be
+taken until the shell command exits 0. Give it more than once to need every
+command to pass.
+
+```bash
+minion-agents add "Build on the merged branch" \
+  --until 'glab mr view 4434 --output json | jq -e ".state==\"merged\""'
+```
+
+Once per `dispatch` pass, for a task that is otherwise free to run (not held,
+not waiting on another task), the dispatcher runs each pending check one at a
+time, in the task's folder when it has one, and stops it after 60 seconds.
+Exit 0 passes the check for good: it is stored and never runs again, even if
+the task is reopened. Any other result leaves the task waiting until the next
+pass, and a check that never passes never blocks the task; it just keeps
+waiting. A check that is not yet run, or that has not passed, shows in
+`show` with its last exit code and last line of output, for example
+`until: glab mr view 4434 ... (exit 1, 3m ago)`. `list` and the UI show the
+task as `waiting`, like `--after`, and `minion-agents ok <id>` passes
+every pending check by hand when the check itself is wrong. A dry run runs no check.
+
+The command runs as you, outside any agent's limits, so `--until` is a
+person's call: it is refused inside a dispatched run, like `ok`. It works with
+`--after`, `--hold`, `--follow` and fan-out, and `delete` removes the checks
+with the task.
 
 ## Sessions and follow-ups
 

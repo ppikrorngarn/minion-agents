@@ -9,11 +9,12 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from .agents import outside_roots, uses_model
 from .board import attempt_number, claim, done, last_session, release, remove_run_logs
 from .config import load_config
-from .db import BLOCKED, CLAIMABLE, COMMIT, DONE, FAILED, HOOK, LIMITED, RUN, SESSION, board_dir, get, log, now, tx
+from .db import BLOCKED, CLAIMABLE, COMMIT, DONE, FAILED, FREE, HOOK, LIMITED, RUN, SESSION, board_dir, get, log, now, \
+    open_deps_sql, tx
 from .limits import COOLDOWN_MIN, LIMIT_HIT, TRANSIENT, TRANSIENT_HITS, TRANSIENT_MIN, classify, limit_reason
 from .routing import pick_agent, rest_ends, set_down
-from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, reset_stop, run_agent, run_hook, \
-    stop_all
+from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, reset_stop, run_agent, run_check, \
+    run_hook, stop_all, CHECK_TIMEOUT
 
 # Set in the environment of every agent the dispatcher starts, to the ID of the task it is
 # running. The command line reads it: inside a run, the commands that are a person's call
@@ -188,8 +189,32 @@ class Pass:
             return None
 
 
+def run_pending_checks(conn, say, timeout, tried):
+    """Run each pending --until check of a task that is otherwise free to run, one at a time, once per pass.
+
+    `tried` holds the checks already run in this pass. A check that exits 0 is kept as passed for good;
+    any other result only records how it went, and the task keeps waiting until the next pass.
+    """
+    rows = conn.execute(
+        f"SELECT c.task_id, c.cmd, t.cwd FROM task_checks c JOIN tasks t ON t.id = c.task_id "
+        f"WHERE c.passed_at IS NULL AND {FREE} AND NOT {open_deps_sql('t')} ORDER BY c.rowid", {"now": now()}).fetchall()
+    for row in rows:
+        key = (row["task_id"], row["cmd"])
+        if key in tried:
+            continue
+        tried.add(key)
+        cwd = row["cwd"] if row["cwd"] and os.path.isdir(row["cwd"]) else None
+        code, line = run_check(row["cmd"], cwd, timeout)
+        with tx(conn):
+            conn.execute("UPDATE task_checks SET last_exit = ?, last_line = ?, last_run_at = ?, "
+                         "passed_at = CASE WHEN ? = 0 THEN ? ELSE passed_at END "
+                         "WHERE task_id = ? AND cmd = ? AND passed_at IS NULL",
+                         (code, line, now(), code, now(), row["task_id"], row["cmd"]))
+        say(f"{row['task_id']} check {'passed' if code == 0 else f'failed (exit {code})'}: {row['cmd']}")
+
+
 def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1, sleep=time.sleep, hooks=None,
-             roots=None):
+             roots=None, check_timeout=CHECK_TIMEOUT):
     """One pass over the board: run every free task, rerouting when an agent fails.
 
     Up to `jobs` runs go at once in total, and up to each agent's "parallel"
@@ -217,6 +242,9 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
     hooks = hooks or {}
     roots = roots or []
     reset_stop()  # a new pass may start agents even if an earlier pass was stopped
+    tried = set()  # the --until checks already run in this pass
+    if not dry_run:  # a check is the person's own command: a dry run only says what would start
+        run_pending_checks(conn, say, check_timeout, tried)
     free = conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} ORDER BY created_at, rowid", {"now": now()}).fetchall()
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         try:
@@ -272,7 +300,9 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
                     if again:
                         p.pending.insert(0, again)
                 # A task that waited on one just finished may be free now: run it in this pass, not the next.
-                for row in conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} AND id IN (SELECT task_id FROM task_deps) "
+                run_pending_checks(conn, say, check_timeout, tried)
+                for row in conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} AND id IN "
+                                        "(SELECT task_id FROM task_deps UNION SELECT task_id FROM task_checks) "
                                         "ORDER BY created_at, rowid", {"now": now()}).fetchall():
                     if row["id"] not in listed:
                         listed.add(row["id"])

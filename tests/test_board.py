@@ -437,10 +437,10 @@ class MigrationTest(Base):
     def test_a_board_made_before_after_gains_the_deps_table(self):
         path = Path(self.tmp.name) / "old.db"
         old = sqlite3.connect(path)
-        old.executescript(db.SCHEMA.replace(db.DEPS_TABLE, ""))
+        old.executescript(db.SCHEMA.replace(db.DEPS_TABLE, "").replace(db.CHECKS_TABLE, ""))
         old.execute("INSERT INTO tasks (id, title, created_by, created_at, updated_at) "
                     "VALUES ('t_old1', 'kept', 'human', 1, 1)")
-        old.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION - 1}")
+        old.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION - 2}")
         old.commit()
         self.assertFalse(old.execute("SELECT 1 FROM sqlite_master WHERE name = 'task_deps'").fetchone())
         old.close()
@@ -450,6 +450,20 @@ class MigrationTest(Base):
         late = board.add(conn, "late", after=["t_old1"])
         self.assertIsNone(board.claim(conn, late, "alpha"))
         self.assertEqual(db.get(conn, "t_old1")["title"], "kept")
+
+    def test_a_board_made_before_until_gains_the_checks_table(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace(db.CHECKS_TABLE, ""))
+        old.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION - 1}")
+        old.commit()
+        self.assertFalse(old.execute("SELECT 1 FROM sqlite_master WHERE name = 'task_checks'").fetchone())
+        old.close()
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+        late = board.add(conn, "late", until=["true"])
+        self.assertIsNone(board.claim(conn, late, "alpha"))
 
     def test_a_board_at_the_last_version_runs_only_a_newly_added_step(self):
         spies = [mock.Mock(wraps=step) for step in db.MIGRATIONS]
@@ -579,6 +593,58 @@ class AfterTest(Base):
         late = board.add(self.conn, "late", after=[first])
         text = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'created'", (late,)).fetchone()[0]
         self.assertIn(f"after {first}", text)
+
+
+class UntilTest(Base):
+    """`until`: a task stays unclaimable until each of its checks has passed; `ok` releases them by hand."""
+
+    def test_a_task_with_a_pending_check_cannot_be_claimed(self):
+        t = board.add(self.conn, "wait for the merge", until=["true"])
+        self.assertIsNone(board.claim(self.conn, t, "alpha", steal=True))
+        self.assertIsNone(board.claim_next(self.conn, "alpha"))
+        self.assertEqual(view.shown_status(db.get(self.conn, t)), "waiting")
+        self.conn.execute("UPDATE task_checks SET passed_at = 1 WHERE task_id = ?", (t,))
+        self.assertTrue(board.claim(self.conn, t, "alpha"))
+
+    def test_every_check_must_pass(self):
+        t = board.add(self.conn, "x", until=["a", "b", "a"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM task_checks").fetchone()[0], 2)
+        self.conn.execute("UPDATE task_checks SET passed_at = 1 WHERE cmd = 'a'")
+        self.assertIsNone(board.claim(self.conn, t, "alpha"))
+
+    def test_a_blank_check_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "needs a command"):
+            board.add(self.conn, "x", until=["  "])
+        with self.assertRaisesRegex(ValueError, "needs a command"):
+            board.check_new_task(self.conn, until=[""])
+
+    def test_ok_releases_pending_checks_by_hand(self):
+        t = board.add(self.conn, "x", until=["false"], hold=True)
+        self.assertTrue(board.approve(self.conn, t))
+        self.assertTrue(board.claim(self.conn, t, "alpha"))
+        text = self.conn.execute("SELECT text FROM events WHERE kind = 'approved'").fetchone()[0]
+        self.assertIn("1 check released by hand", text)
+        plain = board.add(self.conn, "plain")
+        self.assertFalse(board.approve(self.conn, plain))  # nothing held, nothing pending
+
+    def test_show_prints_each_check_with_its_last_run(self):
+        t = board.add(self.conn, "x", until=["glab mr view 1", "other"])
+        self.conn.execute("UPDATE task_checks SET last_exit = 1, last_line = 'opened', last_run_at = ? WHERE cmd LIKE 'glab%'",
+                          (time.time() - 180,))
+        text = view.render_task(self.conn, db.get(self.conn, t))
+        self.assertIn("until:    glab mr view 1 (exit 1, 3m ago): opened", text)
+        self.assertIn("until:    other (not run yet)", text)
+        self.assertIn("waiting:  on 2 checks", text)
+
+    def test_delete_removes_the_checks(self):
+        t = board.add(self.conn, "x", until=["a"])
+        board.delete(self.conn, [t])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM task_checks").fetchone()[0], 0)
+
+    def test_fan_out_takes_until_for_every_task(self):
+        ids = board.fan_out(self.conn, "x", "brief", ["alpha", "beta"], until=["a"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM task_checks").fetchone()[0], 2)
+        self.assertEqual([view.shown_status(db.get(self.conn, t)) for t in ids], ["waiting", "waiting"])
 
 
 class HoldTest(Base):

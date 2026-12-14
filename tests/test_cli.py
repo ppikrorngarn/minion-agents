@@ -741,5 +741,37 @@ class AfterCliTest(Base):
         self.assertIsNone(db.get(self.conn, first))
 
 
+class UntilCliTest(Base):
+    """add --until, ok, and the rule that a run may not use it."""
+    cli = FanOutTest.cli
+    refused = FanOutTest.refused
+
+    def test_add_until_stores_the_checks_and_list_and_show_say_so(self):
+        t = self.cli("add", "build", "--until", "glab mr view 4434", "--until", "second check").strip()
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM task_checks WHERE task_id = ?", (t,)).fetchone()[0], 2)
+        listed = [line for line in self.cli("list").splitlines() if line.startswith(t)][0]
+        self.assertIn("waiting", listed)
+        self.assertIn("2 checks", listed)
+        self.assertIn("until:    glab mr view 4434 (not run yet)", self.cli("show", t))
+
+    def test_until_is_refused_inside_a_run(self):
+        t = board.add(self.conn, "own")
+        with mock.patch.dict(os.environ, {dispatcher.RUN_VAR: t}):
+            self.assertIn("person", self.refused("add", "x", "--until", "echo hi"))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 1)
+
+    def test_ok_releases_the_checks_and_the_task_can_run(self):
+        t = self.cli("add", "build", "--until", "false").strip()
+        self.assertIn("approved", self.cli("ok", t))
+        self.assertTrue(board.claim(self.conn, t, "alpha"))
+        self.assertIn("not held", self.refused("ok", t))
+
+    def test_until_with_after_and_hold_needs_everything(self):
+        first = self.cli("add", "first").strip()
+        t = self.cli("add", "x", "--until", "true", "--after", first, "--hold").strip()
+        self.assertEqual(view.shown_status(db.get(self.conn, t)), "held")
+        self.assertIn(f"on {first}, 1 check", self.cli("show", t))
+
+
 if __name__ == "__main__":
     unittest.main()

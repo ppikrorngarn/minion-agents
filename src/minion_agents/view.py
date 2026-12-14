@@ -33,8 +33,12 @@ def shown_status(task):
 
 def waiting_text(conn, task_id):
     """'on t_a, t_b (cancelled)': the tasks this one still waits on, with the status of any that is not ready. Empty if none."""
-    deps = waiting_on(conn, task_id)
-    return "on " + ", ".join(i if s == "ready" else f"{i} ({s})" for i, s in deps) if deps else ""
+    items = [i if s == "ready" else f"{i} ({s})" for i, s in waiting_on(conn, task_id)]
+    pending = conn.execute("SELECT COUNT(*) FROM task_checks WHERE task_id = ? AND passed_at IS NULL",
+                           (task_id,)).fetchone()[0]
+    if pending:
+        items.append(f"{pending} check{'s' * (pending != 1)}")
+    return "on " + ", ".join(items) if items else ""
 
 
 def task_events(conn, task_id):
@@ -76,6 +80,14 @@ def render_task(conn, task):
         lines.append(f"  follows:  {task['follows']}")
     if waiting_text(conn, task["id"]):
         lines.append(f"  waiting:  {waiting_text(conn, task['id'])}; it runs when all of them are done")
+    for check in conn.execute("SELECT * FROM task_checks WHERE task_id = ? ORDER BY rowid", (task["id"],)):
+        if check["passed_at"]:
+            how = f"passed {ago(now() - check['passed_at'])} ago"
+        elif check["last_run_at"] is None:
+            how = "not run yet"
+        else:
+            how = f"exit {check['last_exit']}, {ago(now() - check['last_run_at'])} ago"
+        lines.append(f"  until:    {check['cmd']} ({how})" + (f": {check['last_line']}" if check["last_line"] and not check["passed_at"] else ""))
     if task["fanout"]:
         lines.append(f"  fan-out:  {task['fanout']}; `minion-agents compare {task['id']}` shows every answer")
     lines.append(f"  attempts: {task['attempts']}")

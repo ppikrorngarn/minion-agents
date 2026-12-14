@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
-from minion_agents import agents, board, cli, config, db, dispatcher, forms, limits, routing
+from minion_agents import agents, board, cli, config, db, dispatcher, forms, limits, routing, view
 from tests.support import BROKEN, ECHO, LIMITED, OK, PY, Base
 
 
@@ -913,6 +913,79 @@ class AfterDispatchTest(Base):
         self.dispatch({"a": BROKEN})
         self.assertEqual(self.status(late), "ready")
         self.assertNotIn("claimed", [k for _, k in self.kinds(late)])
+
+
+def py(code):
+    """A shell command running `code` with this Python; the code must not use double quotes."""
+    return f'"{PY}" -c "{code}"'
+
+
+class UntilDispatchTest(Base):
+    def run_pass(self, **kw):
+        dispatcher.dispatch(self.conn, agents={"a": OK}, timeout=30, say=lambda line: None, **kw)
+
+    def check(self, t):
+        return self.conn.execute("SELECT * FROM task_checks WHERE task_id = ?", (t,)).fetchone()
+
+    def test_a_passing_check_is_stored_and_the_task_runs_in_the_same_pass(self):
+        t = board.add(self.conn, "build", until=["echo merged"])
+        self.run_pass()
+        self.assertEqual(self.status(t), "done")
+        row = self.check(t)
+        self.assertEqual((row["last_exit"], row["last_line"]), (0, "merged"))
+        self.assertIsNotNone(row["passed_at"])
+
+    def test_a_passed_check_never_runs_again(self):
+        mark = Path(self.tmp.name) / "runs.txt"
+        t = board.add(self.conn, "build", until=[py(f"open(r'{mark}', 'a').write('x')")])
+        self.run_pass()
+        board.reopen(self.conn, t)
+        self.run_pass()
+        self.assertEqual(mark.read_text(), "x")
+        self.assertEqual(self.status(t), "done")
+
+    def test_a_failing_check_leaves_the_task_waiting_and_is_tried_again_next_pass(self):
+        flag = Path(self.tmp.name) / "merged"
+        t = board.add(self.conn, "build", until=[py(f"import sys, os; print('not yet'); sys.exit(0 if os.path.exists(r'{flag}') else 3)")])
+        self.run_pass()
+        row = self.check(t)
+        self.assertEqual((self.status(t), row["last_exit"], row["last_line"], row["passed_at"]), ("ready", 3, "not yet", None))
+        self.assertEqual(view.shown_status(db.get(self.conn, t)), "waiting")
+        self.assertNotIn("claimed", [k for _, k in self.kinds(t)])
+        flag.write_text("")
+        self.run_pass()
+        self.assertEqual(self.status(t), "done")
+
+    def test_a_check_that_outlives_the_timeout_is_killed(self):
+        t = board.add(self.conn, "build", until=[py("import time; time.sleep(30)")])
+        started = time.time()
+        self.run_pass(check_timeout=0.5)
+        self.assertLess(time.time() - started, 10)
+        row = self.check(t)
+        self.assertEqual(row["last_exit"], 124)
+        self.assertIn("timed out", row["last_line"])
+        self.assertEqual(self.status(t), "ready")
+
+    def test_checks_run_only_for_tasks_that_are_otherwise_claimable(self):
+        mark = Path(self.tmp.name) / "ran.txt"
+        cmd = py(f"open(r'{mark}', 'a').write('x')")
+        first = board.add(self.conn, "first", to="away")
+        board.add(self.conn, "held", until=[cmd], hold=True)
+        board.add(self.conn, "waits on first", until=[cmd], after=[first])
+        self.run_pass()
+        self.assertFalse(mark.exists())
+
+    def test_a_dry_run_runs_no_check(self):
+        mark = Path(self.tmp.name) / "ran.txt"
+        board.add(self.conn, "x", until=[py(f"open(r'{mark}', 'a').write('x')")])
+        self.run_pass(dry_run=True)
+        self.assertFalse(mark.exists())
+
+    def test_checks_run_one_at_a_time_and_a_dependency_finishing_releases_its_check(self):
+        first = board.add(self.conn, "first")
+        t = board.add(self.conn, "second", after=[first], until=["echo ok", "echo also ok"])
+        self.run_pass()
+        self.assertEqual([self.status(first), self.status(t)], ["done", "done"])
 
 
 if __name__ == "__main__":

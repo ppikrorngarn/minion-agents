@@ -279,6 +279,24 @@ def run_line(mono, returncode, usage, trace, model=None):
 # and a failure is noted on the task, never counted against it.
 
 HOOK_TIMEOUT = 15
+CHECK_TIMEOUT = 60  # seconds one --until check may run before it is killed
+
+
+def run_check(command, cwd=None, timeout=CHECK_TIMEOUT):
+    """Run one --until check through the shell. Returns (exit code, last line of its output).
+
+    A check that outlives `timeout` is killed with everything it started and
+    counts as exit 124, as in coreutils' timeout; one that cannot start counts as 127.
+    """
+    shell = ["cmd", "/c", command] if os.name == "nt" else ["sh", "-c", command]
+    try:
+        proc = start_and_wait(shell, cwd, timeout, None, None)
+    except subprocess.TimeoutExpired:
+        return 124, f"timed out after {timeout:g}s"
+    except OSError as err:
+        return 127, str(err)[:200]
+    lines = (proc.stdout + proc.stderr).strip().splitlines()
+    return proc.returncode, lines[-1][:200] if lines else ""
 
 
 def run_hook(command, task, agent, kind, text):
