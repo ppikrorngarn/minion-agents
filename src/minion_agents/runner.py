@@ -288,7 +288,9 @@ def run_check(command, cwd=None, timeout=CHECK_TIMEOUT):
     A check that outlives `timeout` is killed with everything it started and
     counts as exit 124, as in coreutils' timeout; one that cannot start counts as 127.
     """
-    shell = ["cmd", "/c", command] if os.name == "nt" else ["sh", "-c", command]
+    # cmd does not read the \" escapes Python puts in a list's arguments, so hand it one line;
+    # /s makes it strip exactly the outer quotes, leaving the command's own quotes alone.
+    shell = f'cmd /d /s /c "{command}"' if os.name == "nt" else ["sh", "-c", command]
     try:
         proc = start_and_wait(shell, cwd, timeout, None, None)
     except subprocess.TimeoutExpired:
