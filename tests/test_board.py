@@ -440,7 +440,7 @@ class MigrationTest(Base):
         old.executescript(db.SCHEMA.replace(db.DEPS_TABLE, "").replace(db.CHECKS_TABLE, ""))
         old.execute("INSERT INTO tasks (id, title, created_by, created_at, updated_at) "
                     "VALUES ('t_old1', 'kept', 'human', 1, 1)")
-        old.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION - 2}")
+        old.execute("PRAGMA user_version = 8")
         old.commit()
         self.assertFalse(old.execute("SELECT 1 FROM sqlite_master WHERE name = 'task_deps'").fetchone())
         old.close()
@@ -455,7 +455,7 @@ class MigrationTest(Base):
         path = Path(self.tmp.name) / "old.db"
         old = sqlite3.connect(path)
         old.executescript(db.SCHEMA.replace(db.CHECKS_TABLE, ""))
-        old.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION - 1}")
+        old.execute("PRAGMA user_version = 9")
         old.commit()
         self.assertFalse(old.execute("SELECT 1 FROM sqlite_master WHERE name = 'task_checks'").fetchone())
         old.close()
@@ -464,6 +464,35 @@ class MigrationTest(Base):
         self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
         late = board.add(conn, "late", until=["true"])
         self.assertIsNone(board.claim(conn, late, "alpha"))
+
+    def test_a_board_from_0_7_0_gains_everything_added_since(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        schema = db.SCHEMA.replace(db.DEPS_TABLE, "").replace(db.CHECKS_TABLE, "").replace("    model         TEXT,\n", "")
+        old.executescript(schema)
+        old.execute("INSERT INTO tasks (id, title, created_by, created_at, updated_at) VALUES ('t_old1', 'kept', 'human', 1, 1)")
+        old.execute("PRAGMA user_version = 7")
+        old.commit()
+        self.assertNotIn("model", {c[1] for c in old.execute("PRAGMA table_info(tasks)")})
+        old.close()
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+        late = board.add(conn, "late", to="alpha", model="m", after=["t_old1"], until=["true"])
+        self.assertIsNone(board.claim(conn, late, "alpha"))
+        self.assertEqual(db.get(conn, "t_old1")["title"], "kept")
+
+    def test_a_checks_table_made_before_the_lease_gains_it(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace("    lease_until REAL,\n", ""))
+        old.execute("PRAGMA user_version = 10")
+        old.commit()
+        self.assertNotIn("lease_until", {c[1] for c in old.execute("PRAGMA table_info(task_checks)")})
+        old.close()
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertIn("lease_until", {c["name"] for c in conn.execute("PRAGMA table_info(task_checks)")})
 
     def test_a_board_at_the_last_version_runs_only_a_newly_added_step(self):
         spies = [mock.Mock(wraps=step) for step in db.MIGRATIONS]
@@ -619,13 +648,21 @@ class UntilTest(Base):
             board.check_new_task(self.conn, until=[""])
 
     def test_ok_releases_pending_checks_by_hand(self):
-        t = board.add(self.conn, "x", until=["false"], hold=True)
-        self.assertTrue(board.approve(self.conn, t))
+        t = board.add(self.conn, "x", until=["false"])
+        self.assertEqual(board.approve(self.conn, t), "checks")
         self.assertTrue(board.claim(self.conn, t, "alpha"))
         text = self.conn.execute("SELECT text FROM events WHERE kind = 'approved'").fetchone()[0]
         self.assertIn("1 check released by hand", text)
         plain = board.add(self.conn, "plain")
         self.assertFalse(board.approve(self.conn, plain))  # nothing held, nothing pending
+
+    def test_ok_on_a_held_task_lifts_only_the_hold(self):
+        t = board.add(self.conn, "deploy", until=["false"], hold=True)
+        self.assertEqual(board.approve(self.conn, t), "hold")
+        self.assertIsNone(board.claim(self.conn, t, "alpha"))  # approving the brief does not say the merge happened
+        self.assertEqual(view.shown_status(db.get(self.conn, t)), "waiting")
+        self.assertEqual(board.approve(self.conn, t), "checks")
+        self.assertTrue(board.claim(self.conn, t, "alpha"))
 
     def test_show_prints_each_check_with_its_last_run(self):
         t = board.add(self.conn, "x", until=["glab mr view 1", "other"])

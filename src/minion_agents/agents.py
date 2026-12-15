@@ -1,4 +1,6 @@
 """agents.json: how to start each agent, its named word lists, hooks and edit roots."""
+import string
+
 from . import paths
 from .db import BLOCKED, DONE, FAILED, LIMITED
 
@@ -42,8 +44,15 @@ def expand(raw):
 
 def uses_model(spec):
     """Whether any of the agent's commands has a {model} word, so a task may choose the model it runs."""
-    return any(isinstance(command, list) and any(isinstance(w, str) and "{model}" in w for w in command)
+    return any(isinstance(command, list) and any(isinstance(w, str) and _has_model(w) for w in command)
                for key, command in spec.items() if key.startswith("cmd"))
+
+
+def _has_model(word):
+    try:
+        return any(field == "model" for _, field, _, _ in string.Formatter().parse(word))
+    except ValueError:  # a stray brace: the shape check says so
+        return False
 
 
 def splice(command, lists, where=""):

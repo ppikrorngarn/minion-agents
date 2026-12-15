@@ -47,6 +47,7 @@ CREATE INDEX IF NOT EXISTS task_deps_after ON task_deps(after_id);
 
 # One row per `--until`: a shell command a person gave, run by the dispatcher. passed_at is set once it exits 0
 # (or when `ok` releases it by hand) and the check never runs again; the last_* columns say how the latest try went.
+# lease_until is set while a dispatcher runs the check, so another one on the same board leaves it alone.
 CHECKS_TABLE = """
 CREATE TABLE IF NOT EXISTS task_checks (
     task_id     TEXT NOT NULL,
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS task_checks (
     last_exit   INTEGER,
     last_line   TEXT NOT NULL DEFAULT '',
     last_run_at REAL,
+    lease_until REAL,
     PRIMARY KEY (task_id, cmd)
 );
 """
@@ -209,10 +211,10 @@ def widen_status(conn, path):
     conn.execute("ALTER TABLE tasks_new RENAME TO tasks")
 
 
-def _add_column(conn, name, decl):
+def _add_column(conn, name, decl, table="tasks"):
     """Add a column unless it is already there: a board made before versions were kept may already have it."""
-    if name not in {col["name"] for col in conn.execute("PRAGMA table_info(tasks)")}:
-        conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {decl}")
+    if name not in {col["name"] for col in conn.execute(f"PRAGMA table_info({table})")}:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 
 # One step per schema change, in the order they were made. The board keeps
@@ -229,6 +231,7 @@ MIGRATIONS = [
     lambda conn, path: _add_column(conn, "model", "TEXT"),  # board made before --model
     lambda conn, path: [conn.execute(stmt) for stmt in DEPS_TABLE.split(";") if stmt.strip()],  # before --after
     lambda conn, path: [conn.execute(stmt) for stmt in CHECKS_TABLE.split(";") if stmt.strip()],  # before --until
+    lambda conn, path: _add_column(conn, "lease_until", "REAL", "task_checks"),  # before dispatchers shared the checks
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 

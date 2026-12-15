@@ -580,9 +580,9 @@ minion-agents add "Hard design call" --to claude --model opus
 Each program has its own model names, so `--model` goes with `--to`, and the
 task stays with that agent: it never fails over to another one. `add` refuses
 `--model` for an agent whose commands have no `{model}`. A `--follow` task
-keeps the earlier task's model unless you give another. `show` and `list`
-print the model, and each `run` event records it. An agent that hits a limit
-rests for all its models.
+keeps the earlier task's model unless you give another or send it to another
+agent. `show` and `list` print the model, and each `run` event records it. An
+agent that hits a limit rests for all its models.
 
 ## Waiting for other tasks
 
@@ -625,11 +625,15 @@ time, in the task's folder when it has one, and stops it after 60 seconds.
 Exit 0 passes the check for good: it is stored and never runs again, even if
 the task is reopened. Any other result leaves the task waiting until the next
 pass, and a check that never passes never blocks the task; it just keeps
-waiting. A check that is not yet run, or that has not passed, shows in
+waiting. `dispatch --loop` tries a check at most every 30 seconds, and several
+dispatchers on one board share that: a check never runs twice at once. If the
+task's folder is gone the check is not run, and `show` says so. A check that is not yet run, or that has not passed, shows in
 `show` with its last exit code and last line of output, for example
 `until: glab mr view 4434 ... (exit 1, 3m ago)`. `list` and the UI show the
 task as `waiting`, like `--after`, and `minion-agents ok <id>` passes
-every pending check by hand when the check itself is wrong. A dry run runs no check.
+every pending check by hand when the check itself is wrong. On a held task, `ok`
+lifts only the hold, and the checks still have to pass; a second `ok` passes
+them by hand. A dry run runs no check.
 
 The command runs as you, outside any agent's limits, so `--until` is a
 person's call: it is refused inside a dispatched run, like `ok`. It works with

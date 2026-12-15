@@ -42,7 +42,7 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
     with "needs_cwd" must have a folder.
     A task with a model stays with one agent, since model names differ from program to program: it needs
     --to (or a follow-up's agent), and that agent must have a {model} word in its commands. A follow-up
-    keeps the earlier task's model unless given another.
+    keeps the earlier task's model unless given another or sent to another agent.
     Each task in `after` must exist and not be cancelled, since a cancelled task is never done.
     """
     check_after(conn, after)
@@ -58,7 +58,7 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
             raise ValueError(f"no task {follows}")
         cwd = cwd or earlier["cwd"]
         to = to or follow_agent(conn, follows, earlier)
-        model = model or earlier["model"]
+        model = model or follow_model(earlier, to)
         if edit and not cwd:
             raise ValueError(f"an edit task needs a folder, and {follows} has none to continue in; add it with --cwd")
     if model and not to:
@@ -100,6 +100,11 @@ def check_until(until):
     return list(dict.fromkeys(checks))
 
 
+def checks_of(conn, task_id):
+    """The task's --until checks, in the order they were given."""
+    return conn.execute("SELECT * FROM task_checks WHERE task_id = ? ORDER BY rowid", (task_id,)).fetchall()
+
+
 def waiting_on(conn, task_id):
     """[(task ID, its status)] for each task this one still waits on, in the order they were named."""
     return [(r["id"], r["status"]) for r in conn.execute(
@@ -110,6 +115,11 @@ def waiting_on(conn, task_id):
 def follow_agent(conn, follows, earlier):
     """The agent a follow-up goes to when none is named: the one that last ran the earlier task."""
     return last_session(conn, follows)[0] or earlier["claimed_by"] or earlier["assignee"]
+
+
+def follow_model(earlier, to):
+    """The model a follow-up keeps: the earlier task's, when it goes to the agent that model was named for."""
+    return earlier["model"] if to == earlier["assignee"] else None
 
 
 def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
@@ -129,7 +139,7 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
         # Continue with the agent that last ran the earlier task, in the same folder, unless told otherwise.
         to = to or follow_agent(conn, follows, earlier)
         cwd = cwd or earlier["cwd"]
-        model = model or earlier["model"]
+        model = model or follow_model(earlier, to)
     strict = strict or bool(model)  # another agent would not know the model's name
     level = "edit, commit" if commit else "edit" if edit else "read-only"
     for attempt in range(5):
@@ -261,18 +271,24 @@ def brief_hash(task):
 
 
 def approve(conn, task_id, by=ME):
-    """Let a held task run, and pass its pending --until checks by hand. Returns False if it had neither."""
+    """Lift a task's hold or, when it is not held, pass its pending --until checks by hand.
+
+    One at a time: approving the brief of a held task does not say that what it waits for has happened.
+    Returns "hold" or "checks" for what was released, or None if the task had neither.
+    """
     with tx(conn):
         task = get(conn, task_id)
         t = now()
-        released = conn.execute("UPDATE tasks SET held = 0, updated_at = ? WHERE id = ? AND held = 1",
-                                (t, task_id)).rowcount == 1
+        if conn.execute("UPDATE tasks SET held = 0, updated_at = ? WHERE id = ? AND held = 1",
+                        (t, task_id)).rowcount == 1:
+            log(conn, task_id, by, APPROVED, f"brief {brief_hash(task)}")
+            return "hold"
         passed = conn.execute("UPDATE task_checks SET passed_at = ? WHERE task_id = ? AND passed_at IS NULL",
                               (t, task_id)).rowcount
-        if released or passed:
-            log(conn, task_id, by, APPROVED, f"brief {brief_hash(task)}"
-                + (f", {passed} check{'s' * (passed != 1)} released by hand" if passed else ""))
-    return bool(released or passed)
+        if passed:
+            log(conn, task_id, by, APPROVED, f"brief {brief_hash(task)}, {passed} check{'s' * (passed != 1)} released by hand")
+            return "checks"
+    return None
 
 
 def cancel(conn, task_id, by=ME, reason=""):

@@ -766,6 +766,25 @@ class UntilCliTest(Base):
         self.assertTrue(board.claim(self.conn, t, "alpha"))
         self.assertIn("not held", self.refused("ok", t))
 
+    def test_ok_on_a_held_task_says_it_still_waits_on_its_checks(self):
+        t = self.cli("add", "deploy", "--hold", "--until", "false").strip()
+        self.assertIn("still waiting on 1 check", self.cli("ok", t))
+        self.assertIn("the next dispatch may run it", self.cli("ok", t))
+
+    def test_show_json_has_the_checks(self):
+        t = self.cli("add", "build", "--until", "glab mr view 4434").strip()
+        checks = json.loads(self.cli("show", t, "--json"))["checks"]
+        self.assertEqual([(c["cmd"], c["passed_at"], c["last_exit"]) for c in checks], [("glab mr view 4434", None, None)])
+
+    def test_only_a_loop_spaces_its_checks_out(self):
+        gaps = []
+        with mock.patch.object(cli, "dispatch", side_effect=lambda conn, **kw: gaps.append(kw["check_every"])), \
+                mock.patch.object(cli.time, "sleep", side_effect=KeyboardInterrupt):
+            self.cli("dispatch")  # a person asking now gets an answer now
+            with self.assertRaises(KeyboardInterrupt):
+                self.cli("dispatch", "--loop", "5")
+        self.assertEqual(gaps, [0, dispatcher.CHECK_EVERY])
+
     def test_until_with_after_and_hold_needs_everything(self):
         first = self.cli("add", "first").strip()
         t = self.cli("add", "x", "--until", "true", "--after", first, "--hold").strip()

@@ -130,6 +130,26 @@ class StopTest(Base):
             runner.stop_all()  # must not raise, and must still try the other process
         self.assertEqual(set(tried), {bad, good})
 
+    def test_an_interrupted_wait_stops_the_process(self):
+        """Ctrl+C reaches the dispatcher only: the child is in its own group, so the wait must stop it."""
+        started = []
+
+        def interrupted(proc, *args, **kw):
+            started.append(proc)
+            raise KeyboardInterrupt
+        with mock.patch.object(runner.subprocess.Popen, "communicate", interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                runner.start_and_wait([PY, "-c", "import time; time.sleep(60)"], None, 60, None, None)
+        self.addCleanup(started[0].stderr.close)
+        self.addCleanup(started[0].stdout.close)
+        self.assertIsNotNone(started[0].wait(timeout=10))
+
+    def test_output_that_is_not_text_does_not_raise(self):
+        code = "import sys; sys.stdout.buffer.write(bytes([0xff, 0xfe, 0x81]) + b' still here'); sys.exit(3)"
+        proc = runner.start_and_wait([PY, "-c", code], None, 30, None, None)
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("still here", proc.stdout)
+
     def test_stop_group_swallows_oserror_from_kill(self):
         for name in ("posix", "nt"):
             proc = mock.Mock()
@@ -492,6 +512,17 @@ class ModelTest(Base):
         other = board.add(self.conn, "other", follows=first, model="medium")
         self.assertEqual([db.get(self.conn, t)["model"] for t in (same, other)], ["large", "medium"])
         self.assertEqual([db.get(self.conn, t)["strict"] for t in (same, other)], [1, 1])
+
+    def test_a_follow_up_for_another_agent_does_not_take_the_model(self):
+        first = board.add(self.conn, "first", to="alpha", model="large")
+        moved = board.add(self.conn, "moved", to="beta", follows=first)
+        self.assertEqual((db.get(self.conn, moved)["model"], db.get(self.conn, moved)["strict"]), (None, 0))
+        task_id, said = self.add("from the command line", "--follow", first, "--to", "beta")  # beta has no {model}
+        self.assertIsNotNone(task_id, said)
+
+    def test_an_escaped_model_word_is_not_a_model_word(self):
+        literal = {"cmd": [PY, "-c", "pass", "{{model}}", "{prompt}"]}
+        self.assertEqual(config.problems({"alpha": literal}), [])
 
     def test_model_needs_to(self):
         self.assertEqual(self.add("x", "--model", "large"),
