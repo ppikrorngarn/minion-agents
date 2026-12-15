@@ -12,18 +12,18 @@ import sqlite3
 from pathlib import Path
 
 from . import __version__
-from .board import ME, add, approve, beat, cancel, check_new_task, claim, claim_next, delete, done, fan_out, note, \
+from .board import ME, add, approve, beat, cancel, check_new_task, checks_of, claim, claim_next, delete, done, fan_out, note, \
     pick_for_delete, plan_delete, release, reopen, siblings
 from .config import ConfigError, load_config
 from .db import connect, get
-from .dispatcher import RUN_VAR, dispatch
+from .dispatcher import CHECK_EVERY, RUN_VAR, dispatch
 from .limits import COOLDOWN_MIN
 from .manage import add_agent, edit_agents, open_tasks, presets, remove_agent
 from .routing import agent_row, is_up, set_down, set_up
 from .setup import doctor, init
 from . import paths
 from .view import for_whom, level_of, list_tasks, parse_when, render_compare, render_status, render_task, shown_status, waiting_text, \
-    stamp, task_events
+    approved_text, stamp, task_events
 
 PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")  # {LIKE_THIS} in a brief file, filled with --fill
 PERSONS_CALL = ("ok", "reopen", "cancel", "delete", "down", "up", "init", "agent")  # refused inside a dispatched run
@@ -81,7 +81,7 @@ def build_parser():
                          "Given twice or more: one strict task per agent with the same brief (see compare)")
     sp.add_argument("--strict", action="store_true", help="with --to: never reroute, wait for that agent")
     sp.add_argument("--model", help="with --to: the model that agent runs, filled into {model} in its commands; "
-                         "the task never moves to another agent. A --follow task keeps the earlier one's model")
+                         "the task never moves to another agent. A --follow task for the same agent keeps the earlier one's model")
     sp.add_argument("--cwd", help="folder the agent starts in")
     sp.add_argument("--edit", action="store_true", help="let the agent change files in that folder (default: read-only)")
     sp.add_argument("--commit", action="store_true",
@@ -90,12 +90,12 @@ def build_parser():
                     help="continue task ID's conversation: same agent and folder, resuming its session if it has one")
     sp.add_argument("--after", action="append", default=[], metavar="ID",
                     help="wait for task ID: nobody may take this task until ID is done; repeatable. Refused for a "
-                         "cancelled task, which never will be. For waiting on something outside the board "
-                         "(a merge, a review) use --hold and `minion-agents ok`")
+                         "cancelled task, which never will be. For waiting on something outside the board use --until "
+                         "(a merge) or --hold and `minion-agents ok` (a review)")
     sp.add_argument("--until", action="append", default=[], metavar="COMMAND",
                     help="wait until this shell command exits 0; repeatable, all must pass. The dispatcher runs it as you, "
                          "once per pass (60 s limit), for a task that is otherwise free, and a pass keeps it for good. "
-                         "`minion-agents ok <id>` releases it by hand. Refused inside a run: it is a person's call")
+                         "`minion-agents ok <id>` passes it by hand (on a held task, the first `ok` only lifts the hold). Refused inside a run: it is a person's call")
     sp.add_argument("--hold", action="store_true",
                     help="nobody may take the task until a person runs `minion-agents ok <id>`; for work that acts outside the machine")
     sp.add_argument("--by", default=ME)
@@ -400,7 +400,8 @@ def cmd_show(a, conn):
     need(task, f"no task {a.id}")
     if a.json:
         events = [dict(e) for e in task_events(conn, a.id)]
-        print(json.dumps(dict(task) | {"status": shown_status(task), "events": events}, indent=2))
+        print(json.dumps(dict(task) | {"status": shown_status(task), "events": events,
+                                        "checks": [dict(c) for c in checks_of(conn, a.id)]}, indent=2))
     else:
         print(render_task(conn, task))
 
@@ -490,8 +491,9 @@ def cmd_delete(a, conn):
 
 def cmd_ok(a, conn):
     need(get(conn, a.id), f"no task {a.id}")
-    need(approve(conn, a.id, a.by), f"{a.id} is not held and waits on no check")
-    print(f"approved {a.id}; the next dispatch may run it")
+    released = approve(conn, a.id, a.by)
+    need(released, approved_text(conn, a.id, released))
+    print(approved_text(conn, a.id, released))
 
 
 def cmd_agents(a, conn):
@@ -524,7 +526,7 @@ def cmd_dispatch(a, conn):
     except ValueError:
         pass  # handlers can only be installed on the main thread; tests may call main from another
     while True:
-        dispatch(conn, timeout=a.timeout, dry_run=a.dry_run, jobs=a.jobs)
+        dispatch(conn, timeout=a.timeout, dry_run=a.dry_run, jobs=a.jobs, check_every=CHECK_EVERY if a.loop else 0)
         if not a.loop:
             break
         time.sleep(a.loop)

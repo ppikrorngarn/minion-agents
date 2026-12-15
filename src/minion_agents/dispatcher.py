@@ -1,4 +1,5 @@
 """The dispatcher: one pass over the board, starting an agent for every free task."""
+import contextlib
 import os
 import sqlite3
 import sys
@@ -20,6 +21,8 @@ from .runner import build_prompt, command_and_session, commit_changes, git_snaps
 # running. The command line reads it: inside a run, the commands that are a person's call
 # (ok, reopen, cancel, delete, down, up, init, agent) are refused, and a new edit task is held for approval.
 RUN_VAR = "MINION_AGENTS_RUN"
+
+CHECK_EVERY = 30  # seconds between two tries of one --until check under `dispatch --loop`, however many loops share the board
 
 
 def start_folder(task, spec, board):
@@ -92,7 +95,14 @@ class Pass:
         The UPDATE is guarded by CLAIMABLE. If someone claimed the task by
         hand since the pass looked at it, no row changes, and no blocked
         event, line or hook is written: the task belongs to its new holder.
+        A board locked for over 5 s leaves it for the next pass.
         """
+        try:
+            self._block(task, why)
+        except sqlite3.OperationalError as err:
+            self.say(f"{task['id']} could not be marked blocked ({err}); left for the next pass")
+
+    def _block(self, task, why):
         text = why.partition(": ")[2]
         with tx(self.conn):
             changed = self.conn.execute(
@@ -110,7 +120,11 @@ class Pass:
         spec = self.agents[agent]
         cwd = start_folder(task, spec, self.board)
         limit = spec.get("timeout", self.timeout)
-        token = claim(conn, task_id, agent, ttl=limit + 60, steal=True)
+        try:
+            token = claim(conn, task_id, agent, ttl=limit + 60, steal=True)
+        except sqlite3.OperationalError as err:  # locked for over 5 s: the runs already going must not die for it
+            self.say(f"{task_id} could not be claimed ({err}); left for the next pass")
+            return False
         if not token:
             return False  # someone else took it first
         self.say(f"{task_id} -> {agent}")
@@ -189,11 +203,31 @@ class Pass:
             return None
 
 
-def run_pending_checks(conn, say, timeout, tried):
+def lease_check(conn, row, timeout, every):
+    """Take one check for this dispatcher. False when it is not due, or no longer wanted.
+
+    Asked again right before each check, since the ones before it may have taken minutes: the task may be
+    cancelled, held or deleted by now, or another dispatcher may have the check. A dispatcher that dies
+    leaves its lease to run out.
+    """
+    t = now()
+    with tx(conn):
+        return conn.execute(
+            "UPDATE task_checks SET lease_until = :lease WHERE task_id = :id AND cmd = :cmd AND passed_at IS NULL "
+            "AND (lease_until IS NULL OR lease_until < :now) AND (last_run_at IS NULL OR last_run_at <= :due) "
+            f"AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = :id AND {FREE} AND NOT {open_deps_sql('t')})",
+            {"lease": t + timeout + 30, "id": row["task_id"], "cmd": row["cmd"], "now": t, "due": t - every}).rowcount == 1
+
+
+def run_pending_checks(conn, say, timeout, tried, every=0):
     """Run each pending --until check of a task that is otherwise free to run, one at a time, once per pass.
 
     `tried` holds the checks already run in this pass. A check that exits 0 is kept as passed for good;
-    any other result only records how it went, and the task keeps waiting until the next pass.
+    any other result only records how it went, and the task keeps waiting until a later pass. `every` is
+    the least time between two tries of a check, counted over every dispatcher on the board.
+
+    The checks of a task for an agent this dispatcher does not have run too: a person may start that agent by hand.
+    A board write that fails (the file was locked for over 5 s) is said and left to a later pass.
     """
     rows = conn.execute(
         f"SELECT c.task_id, c.cmd, t.cwd FROM task_checks c JOIN tasks t ON t.id = c.task_id "
@@ -202,19 +236,32 @@ def run_pending_checks(conn, say, timeout, tried):
         key = (row["task_id"], row["cmd"])
         if key in tried:
             continue
-        tried.add(key)
-        cwd = row["cwd"] if row["cwd"] and os.path.isdir(row["cwd"]) else None
-        code, line = run_check(row["cmd"], cwd, timeout)
-        with tx(conn):
-            conn.execute("UPDATE task_checks SET last_exit = ?, last_line = ?, last_run_at = ?, "
-                         "passed_at = CASE WHEN ? = 0 THEN ? ELSE passed_at END "
-                         "WHERE task_id = ? AND cmd = ? AND passed_at IS NULL",
-                         (code, line, now(), code, now(), row["task_id"], row["cmd"]))
+        try:
+            if not lease_check(conn, row, timeout, every):
+                continue
+            tried.add(key)
+            if row["cwd"] and not os.path.isdir(row["cwd"]):
+                code, line = 127, f"no folder {row['cwd']}"  # run elsewhere, it could answer for the wrong project
+            else:
+                try:
+                    code, line = run_check(row["cmd"], row["cwd"], timeout)
+                except BaseException:  # Ctrl+C: give the check back, so the next dispatcher need not wait for the lease
+                    with contextlib.suppress(sqlite3.Error):
+                        conn.execute("UPDATE task_checks SET lease_until = NULL WHERE task_id = ? AND cmd = ?", key)
+                    raise
+            with tx(conn):
+                conn.execute("UPDATE task_checks SET last_exit = ?, last_line = ?, last_run_at = ?, lease_until = NULL, "
+                             "passed_at = CASE WHEN ? = 0 THEN ? ELSE passed_at END "
+                             "WHERE task_id = ? AND cmd = ? AND passed_at IS NULL",
+                             (code, line, now(), code, now(), row["task_id"], row["cmd"]))
+        except sqlite3.OperationalError as err:
+            say(f"{row['task_id']} check left for a later pass ({err}): {row['cmd']}")
+            continue
         say(f"{row['task_id']} check {'passed' if code == 0 else f'failed (exit {code})'}: {row['cmd']}")
 
 
 def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1, sleep=time.sleep, hooks=None,
-             roots=None, check_timeout=CHECK_TIMEOUT):
+             roots=None, check_timeout=CHECK_TIMEOUT, check_every=0):
     """One pass over the board: run every free task, rerouting when an agent fails.
 
     Up to `jobs` runs go at once in total, and up to each agent's "parallel"
@@ -233,6 +280,10 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
     blocked; by default they come from agents.json when `agents` does too.
     So do `roots`, the folders an edit task may point at: an edit task
     outside every root is blocked instead of run.
+
+    `check_timeout` is the limit for one --until check, and `check_every` the
+    least time between two tries of the same check by any dispatcher (0: every
+    pass tries it).
     """
     if agents is None:
         cfg = load_config()  # one read of agents.json: agents, hooks and roots, checked before any run starts
@@ -244,7 +295,7 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
     reset_stop()  # a new pass may start agents even if an earlier pass was stopped
     tried = set()  # the --until checks already run in this pass
     if not dry_run:  # a check is the person's own command: a dry run only says what would start
-        run_pending_checks(conn, say, check_timeout, tried)
+        run_pending_checks(conn, say, check_timeout, tried, check_every)
     free = conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} ORDER BY created_at, rowid", {"now": now()}).fetchall()
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         try:
@@ -300,7 +351,7 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
                     if again:
                         p.pending.insert(0, again)
                 # A task that waited on one just finished may be free now: run it in this pass, not the next.
-                run_pending_checks(conn, say, check_timeout, tried)
+                run_pending_checks(conn, say, check_timeout, tried, check_every)
                 for row in conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} AND id IN "
                                         "(SELECT task_id FROM task_deps UNION SELECT task_id FROM task_checks) "
                                         "ORDER BY created_at, rowid", {"now": now()}).fetchall():

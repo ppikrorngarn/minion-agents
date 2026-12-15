@@ -2,7 +2,7 @@
 import time
 from collections import Counter
 
-from .board import waiting_on
+from .board import checks_of, waiting_on
 from .db import DONE, now, waiting_sql
 
 def stamp(t):
@@ -39,6 +39,17 @@ def waiting_text(conn, task_id):
     if pending:
         items.append(f"{pending} check{'s' * (pending != 1)}")
     return "on " + ", ".join(items) if items else ""
+
+
+def approved_text(conn, task_id, released):
+    """What `ok` did, for the command line and the UI. `released` is what approve() returned."""
+    if not released:
+        return f"{task_id} is not held and waits on no check"
+    pending = sum(1 for check in checks_of(conn, task_id) if not check["passed_at"])
+    if pending:
+        return (f"approved {task_id}; still waiting on {pending} check{'s' * (pending != 1)} "
+                f"(approve it again to pass {'them' if pending != 1 else 'it'} by hand)")
+    return f"approved {task_id}; the next dispatch may run it"
 
 
 def task_events(conn, task_id):
@@ -80,7 +91,7 @@ def render_task(conn, task):
         lines.append(f"  follows:  {task['follows']}")
     if waiting_text(conn, task["id"]):
         lines.append(f"  waiting:  {waiting_text(conn, task['id'])}; it runs when all of them are done")
-    for check in conn.execute("SELECT * FROM task_checks WHERE task_id = ? ORDER BY rowid", (task["id"],)):
+    for check in checks_of(conn, task["id"]):
         if check["passed_at"]:
             how = f"passed {ago(now() - check['passed_at'])} ago"
         elif check["last_run_at"] is None:

@@ -981,6 +981,103 @@ class UntilDispatchTest(Base):
         self.run_pass(dry_run=True)
         self.assertFalse(mark.exists())
 
+    def test_a_check_whose_output_is_not_text_does_not_stop_the_pass(self):
+        other = board.add(self.conn, "other")
+        t = board.add(self.conn, "build", until=[py("import sys; sys.stdout.buffer.write(bytes([255, 254, 129])); sys.exit(1)")])
+        self.run_pass()
+        self.assertEqual((self.status(other), self.check(t)["last_exit"]), ("done", 1))
+
+    def test_a_check_another_dispatcher_is_running_is_left_alone(self):
+        mark = Path(self.tmp.name) / "ran.txt"
+        t = board.add(self.conn, "build", until=[py(f"open(r'{mark}', 'a').write('x')")])
+        self.conn.execute("UPDATE task_checks SET lease_until = ?", (time.time() + 60,))
+        self.run_pass()
+        self.assertFalse(mark.exists())
+        self.conn.execute("UPDATE task_checks SET lease_until = ?", (time.time() - 1,))  # that dispatcher died
+        self.run_pass()
+        self.assertEqual((mark.read_text(), self.status(t)), ("x", "done"))
+
+    def test_an_interrupted_check_is_free_for_the_next_dispatcher(self):
+        t = board.add(self.conn, "build", until=["echo ok"])
+        with mock.patch.object(dispatcher, "run_check", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_pass()
+        self.run_pass()
+        self.assertEqual(self.status(t), "done")
+
+    def test_loops_share_one_gap_between_tries_of_a_check(self):
+        mark = Path(self.tmp.name) / "ran.txt"
+        board.add(self.conn, "build", until=[py(f"import sys; open(r'{mark}', 'a').write('x'); sys.exit(1)")])
+        for _ in range(3):
+            self.run_pass(check_every=30)
+        self.assertEqual(mark.read_text(), "x")
+        self.conn.execute("UPDATE task_checks SET last_run_at = last_run_at - 31")
+        self.run_pass(check_every=30)
+        self.assertEqual(mark.read_text(), "xx")
+
+    def test_a_check_is_not_run_for_a_task_cancelled_while_an_earlier_check_ran(self):
+        board.add(self.conn, "first", until=["one"])
+        t = board.add(self.conn, "second", until=["two"])
+        ran = []
+
+        def fake(command, cwd, timeout):
+            ran.append(command)
+            board.cancel(self.conn, t)
+            return 1, ""
+        with mock.patch.object(dispatcher, "run_check", fake):
+            self.run_pass()
+        self.assertEqual(ran, ["one"])
+
+    def test_a_check_in_a_folder_that_is_gone_is_not_run_elsewhere(self):
+        gone = Path(self.tmp.name) / "gone"
+        mark = Path(self.tmp.name) / "ran.txt"
+        t = board.add(self.conn, "build", cwd=str(gone), until=[py(f"open(r'{mark}', 'a').write('x')")])
+        self.run_pass()
+        self.assertFalse(mark.exists())
+        self.assertIn("no folder", self.check(t)["last_line"])
+        self.assertEqual(self.status(t), "ready")
+
+    def test_a_check_still_runs_for_an_agent_a_person_starts_by_hand(self):
+        t = board.add(self.conn, "by hand", to="desktop", until=["echo merged"])  # not in this dispatcher's agents
+        self.run_pass()
+        self.assertIsNotNone(self.check(t)["passed_at"])
+        self.assertEqual(board.claim_next(self.conn, "desktop")[0], t)
+
+    def test_a_locked_board_while_a_check_is_recorded_does_not_stop_the_pass(self):
+        first = board.add(self.conn, "first")
+        t = board.add(self.conn, "waits", after=[first], until=["echo ok"])
+        other = board.add(self.conn, "other")
+        real, locked = dispatcher.run_check, []
+
+        def check_then_lock(*args):
+            locked.append(True)
+            return real(*args)
+
+        real_tx = dispatcher.tx
+
+        def tx(conn):
+            if locked:
+                locked.clear()
+                raise sqlite3.OperationalError("database is locked")
+            return real_tx(conn)
+        said = []
+        with mock.patch.object(dispatcher, "run_check", check_then_lock), mock.patch.object(dispatcher, "tx", tx):
+            dispatcher.dispatch(self.conn, agents={"a": OK}, timeout=30, say=said.append)
+        self.assertEqual((self.status(other), self.status(t)), ("done", "ready"))
+        self.assertTrue([line for line in said if "database is locked" in line], said)
+
+    def test_a_locked_board_when_a_task_starts_does_not_stop_the_others(self):
+        unlucky, lucky = board.add(self.conn, "unlucky"), board.add(self.conn, "lucky")
+        real = dispatcher.claim
+
+        def claim(conn, task_id, *args, **kw):
+            if task_id == unlucky:
+                raise sqlite3.OperationalError("database is locked")
+            return real(conn, task_id, *args, **kw)
+        with mock.patch.object(dispatcher, "claim", claim):
+            self.run_pass()
+        self.assertEqual((self.status(unlucky), self.status(lucky)), ("ready", "done"))
+
     def test_checks_run_one_at_a_time_and_a_dependency_finishing_releases_its_check(self):
         first = board.add(self.conn, "first")
         t = board.add(self.conn, "second", after=[first], until=["echo ok", "echo also ok"])

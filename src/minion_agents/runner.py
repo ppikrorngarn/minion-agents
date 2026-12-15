@@ -149,14 +149,16 @@ def start_and_wait(cmd, cwd, timeout, env, stdin):
 
     A timed-out run must stop everything the agent started, so nothing keeps
     working on the task's folder after it goes to another agent;
-    subprocess.run would kill only the agent itself. Raises TimeoutExpired
-    (holding what was printed) or OSError.
+    subprocess.run would kill only the agent itself. The same goes for a wait
+    that is interrupted (Ctrl+C, SIGTERM): the group never hears of it, so it is
+    stopped here. Raises TimeoutExpired (holding what was printed) or OSError.
+    Output that is not valid text is kept, with a mark for each byte that is not.
     """
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     with _live_lock:
         if _stopping:
             raise OSError("dispatcher is stopping")
-    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", env=env,
                             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, **group)
     with _live_lock:
         _live.add(proc)
@@ -181,6 +183,9 @@ def start_and_wait(cmd, cwd, timeout, env, stdin):
             proc.wait(timeout=5)  # reap the killed agent even when the pipes stayed open
         except subprocess.TimeoutExpired:
             pass
+        raise
+    except BaseException:
+        stop_group(proc)
         raise
     finally:
         with _live_lock:

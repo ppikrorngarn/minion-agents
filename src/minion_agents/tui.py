@@ -31,7 +31,7 @@ from .dispatcher import RUN_VAR, self_command
 from .forms import add_from_answers
 from .routing import is_up, set_down, set_up
 from .view import CHIP_ORDER, agent_status, ago, board_view, event_text, holder_of, latest_events, level_of, row_cells, \
-    stamp, waiting_text
+    approved_text, stamp, waiting_text
 
 ICONS = {"running": "●", "STALE": "◐", "expired": "◌", "ready": "○", "waiting": "…", "held": "◇", "blocked": "✗", "done": "✓",
          "cancelled": "–"}
@@ -886,8 +886,7 @@ class BoardApp(App):
 
     def action_approve(self):
         if self.selected:
-            ok = approve(self.conn, self.selected)
-            self.say(f"approved {self.selected}; the next dispatch may run it" if ok else f"{self.selected} is not held")
+            self.say(approved_text(self.conn, self.selected, approve(self.conn, self.selected)))
             self.refresh_board()
 
     def action_cancel(self):
