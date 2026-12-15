@@ -1,13 +1,14 @@
 """Tasks and events: add, claim, note, beat, done, release, reopen, cancel, delete."""
+import contextlib
 import hashlib
 import os
 import secrets
 import shutil
 import sqlite3
 
-from . import checks, paths
+from . import approvals, checks, paths
 from .agents import outside_roots, uses_model
-from .db import APPROVED, BEAT, CANCELLED, CLAIMABLE, CLAIMED, CREATED, DONE, FAILED, FAILED_BEFORE_REOPEN, FAN_OUT, \
+from .db import APPROVED, BEAT, CANCELLED, CLAIMABLE, CLAIMED, CREATED, DONE, FAILED, FAILED_BEFORE_REOPEN, FAN_OUT, HELD, \
     LIMITED, NOTE, RELEASED, REOPENED, SESSION, board_dir, get, log, now, tx, waiting_sql
 
 ME = os.environ.get("MINION_AGENTS_AGENT", "human")
@@ -161,10 +162,16 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
             conn.executemany("INSERT INTO task_checks (task_id, cmd) VALUES (?, ?)", [(task_id, cmd) for cmd in until])
             for cmd in until:  # no task without it: a check the dispatcher may not run would wait for ever
                 checks.allow(board_dir(conn), task_id, cmd, cwd)
+            if hold:
+                with contextlib.suppress(OSError):  # an agent's own draft: held all the same, and a person reads it first
+                    approvals.hold(board_dir(conn), get(conn, task_id))
             log(conn, task_id, by, CREATED, f"to={to or 'anyone'}{' (strict)' if strict else ''}"
                 f"{f', model {model}' if model else ''}, {level}"
                 f"{f', follows {follows}' if follows else ''}{', after ' + ', '.join(after) if after else ''}"
                 f"{', held for approval' if hold else ''}")
+            if edit or commit:
+                if not hold:
+                    _allow_or_hold(conn, task_id)
             return task_id
         except sqlite3.IntegrityError as err:
             if "tasks.id" not in str(err) or attempt == 4:
@@ -177,18 +184,26 @@ def add(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False
         return _insert(conn, title, body, to, strict, cwd, by, edit, commit, follows, hold, fanout, model, after, until)
 
 
-def claim(conn, task_id, agent, ttl=900, steal=False):
+def claim(conn, task_id, agent, ttl=900, steal=False, task=None):
     """Take a task. Only one caller can win; an expired claim counts as free.
 
-    Returns a token for this claim, or None if the claim was lost.
+    Returns a token for this claim, or None if the claim was lost. A task that needs an approval and has none
+    is put on hold instead (see approvals.py). `task` is the row the caller will act on, when it read one
+    before: the approval must cover that text, whatever the board says by now.
     """
     t, token = now(), secrets.token_hex(8)
     with tx(conn):
+        task = task or get(conn, task_id)
         won = conn.execute(
             "UPDATE tasks SET status = 'running', claimed_by = :agent, claim_expires = :exp, claim_token = :token, updated_at = :now "
             f"WHERE id = :id AND {CLAIMABLE} AND (assignee IS NULL OR assignee = :agent OR :steal)",
             {"agent": agent, "exp": t + ttl, "token": token, "now": t, "id": task_id, "steal": int(steal)},
         ).rowcount == 1
+        if won and not approvals.take(board_dir(conn), task, t + ttl):
+            won = False
+            conn.execute("UPDATE tasks SET status = 'ready', claimed_by = NULL, claim_expires = NULL, claim_token = NULL, "
+                         "held = 1 WHERE id = ?", (task_id,))
+            log(conn, task_id, agent, HELD, "nobody approved this task as it is now")
         if won:
             log(conn, task_id, agent, CLAIMED, f"for {ttl:g}s")
     return token if won else None
@@ -228,18 +243,28 @@ def _owned(conn, task_id, agent, sets, params, kind, text, token=None):
 
 
 def beat(conn, task_id, agent, ttl=900, token=None):
-    return _owned(conn, task_id, agent, "claim_expires = ?", (now() + ttl,), BEAT, f"for {ttl:g}s", token)
+    until = now() + ttl
+    ok = _owned(conn, task_id, agent, "claim_expires = ?", (until,), BEAT, f"for {ttl:g}s", token)
+    if ok:
+        approvals.extend(board_dir(conn), task_id, until)
+    return ok
 
 
 def done(conn, task_id, agent, result, token=None):
     sets = "status = 'done', result = ?, claim_expires = NULL"
-    return _owned(conn, task_id, agent, sets, (result,), DONE, result, token)
+    ok = _owned(conn, task_id, agent, sets, (result,), DONE, result, token)
+    if ok:
+        approvals.forget(board_dir(conn), task_id)  # an approval is for one result
+    return ok
 
 
 def release(conn, task_id, agent, reason="", kind=RELEASED, token=None):
     """Hand a task back. kind='failed' also counts as an attempt."""
     sets = "status = 'ready', claimed_by = NULL, claim_expires = NULL, attempts = attempts + ?"
-    return _owned(conn, task_id, agent, sets, (int(kind == FAILED),), kind, reason, token)
+    ok = _owned(conn, task_id, agent, sets, (int(kind == FAILED),), kind, reason, token)
+    if ok:
+        approvals.give_back(board_dir(conn), task_id)
+    return ok
 
 
 def fan_out(conn, title, body, agents, **kw):
@@ -276,17 +301,38 @@ def brief_hash(task):
     return hashlib.sha256(f"{task['title']}\n{task['body']}".encode()).hexdigest()[:12]
 
 
+def _allow_or_hold(conn, task_id):
+    """Let a task run, or put it on hold when the approval cannot be kept: whoever asked is not trusted with that."""
+    try:
+        _allow(conn, get(conn, task_id))
+    except OSError:
+        conn.execute("UPDATE tasks SET held = 1 WHERE id = ?", (task_id,))
+        log(conn, task_id, ME, HELD, "the approval could not be kept next to the board; a person can give it")
+
+
+def _allow(conn, task):
+    """Let a task run as it is now. Raises OSError where this program may not keep the approval."""
+    if approvals.needed(task):
+        approvals.grant(board_dir(conn), task)
+    else:
+        approvals.forget(board_dir(conn), task["id"])
+
+
 def approve(conn, task_id, by=ME):
     """Lift a task's hold or, when it is not held, pass its pending --until checks by hand.
 
     One at a time: approving the brief of a held task does not say that what it waits for has happened.
-    Returns "hold" or "checks" for what was released, or None if the task had neither.
+    Returns "hold" or "checks" for what was released, or None if the task had neither. Raises ValueError when
+    the text is not the one that was added, and OSError when the approval cannot be kept next to the board.
     """
     with tx(conn):
         task = get(conn, task_id)
         t = now()
         if conn.execute("UPDATE tasks SET held = 0, updated_at = ? WHERE id = ? AND held = 1",
                         (t, task_id)).rowcount == 1:
+            if approvals.changed(board_dir(conn), task):
+                raise ValueError(f"{task_id} changed since it was added; read it again, then cancel it and add it anew")
+            _allow(conn, task)
             log(conn, task_id, by, APPROVED, f"brief {brief_hash(task)}")
             return "hold"
         passed = conn.execute("UPDATE task_checks SET passed_at = ? WHERE task_id = ? AND passed_at IS NULL",
@@ -310,6 +356,7 @@ def cancel(conn, task_id, by=ME, reason=""):
             {"now": now(), "id": task_id},
         ).rowcount == 1
         if ok:
+            approvals.forget(board_dir(conn), task_id)
             log(conn, task_id, by, CANCELLED, reason)
     return ok
 
@@ -326,6 +373,7 @@ def reopen(conn, task_id, by=ME):
             conn.execute("UPDATE events SET kind = ? WHERE task_id = ? AND kind = ?",
                          (FAILED_BEFORE_REOPEN, task_id, FAILED))
             log(conn, task_id, by, REOPENED)
+            _allow_or_hold(conn, task_id)
     return ok
 
 
@@ -413,6 +461,7 @@ def delete(conn, task_ids, warn=None):
     for check in old_checks:
         checks.forget(board, *check)
     for task_id in gone:
+        approvals.forget(board, task_id)
         problem = remove_run_logs(board, task_id)
         if problem and warn:
             warn(problem)

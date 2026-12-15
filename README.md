@@ -226,9 +226,17 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   drafts work that acts outside the machine, such as a message to post: the
   draft goes on the board held, you read it, and your `ok` is an `approved`
   event on the task with a fingerprint of the brief it covered. A held task
-  shows as `held`. This guards against a draft being run before anyone
-  looked at it; it is not a lock against an agent with a shell, which can
-  run `minion-agents ok` too.
+  shows as `held`. If the task changed since it was added, `ok` is refused:
+  cancel it and add it again.
+- **Approvals.** A task that may change something (`--edit`, `--commit`) runs
+  only with an approval, a file in the `approvals` folder next to the board.
+  `add` leaves one when you add the task, `ok` when you release a held one, and
+  `reopen` when you want it run again. It covers the task's text, agent, model,
+  folder and level as they were, and one finished run. The dispatcher, `next`
+  and `claim` put a task without one on hold, so a person decides. An agent
+  that cannot write that folder, as under `examples/confine.sh`, can approve
+  nothing, whatever it writes to the board; one with an unlimited shell can
+  still run `minion-agents ok`.
 - **Lanes.** A task for a name that has no entry in `agents.json` is left
   alone by the dispatcher. Someone pulls it with `next --as NAME`.
 - **Read or edit.** A task is read-only unless you add it with `--edit`.
@@ -493,8 +501,8 @@ Placeholders: `{prompt}` is the task text, `{cwd}` the folder the run starts in 
 `{out}` a temporary file path, `{board}` the folder holding the board file
 (an agent needs write access there to leave notes). Think before you give it:
 with `--home`, `MINION_AGENTS_HOME` or the macOS default, that folder also holds
-`agents.json` and `checks`, so an agent that may write there may rewrite what every agent is
-allowed to do, or have the dispatcher run a command. The presets do not give it.
+`agents.json`, `checks` and `approvals`, so an agent that may write there may rewrite what every agent is
+allowed to do, have the dispatcher run a command, or approve a task. The presets do not give it.
 
 A command with no `{prompt}` word gets the task text on standard input
 instead. Prefer that when the program reads its prompt from stdin: a prompt
@@ -711,9 +719,11 @@ checks that the file came out of that workflow run.
   filter other than Git LFS, or a signing program) is not committed, and the
   `commit` event says so; put that setting in your global git config if you
   want it.
-- An agent that can write the board can still add, change, approve or finish
-  tasks there, also a task added with `--hold`. `$roots` limits which folders
-  such a task may edit.
+- An agent that can write the board cannot approve a task there, or change one
+  that was approved ("Approvals" above). It can still add read-only tasks, mark
+  a task done or a check passed, and write notes and results that later agents
+  are shown, also in an approved task. Do not let an approved task act on a
+  note or an earlier result without saying so in its brief.
 - On macOS, `examples/confine.sh` can hold an agent to its folder and hide your keys; see
   "Tighter limits on macOS" below.
 - `"$roots"` in `agents.json` names the folders an edit task may point at.
@@ -742,7 +752,7 @@ confine.sh [--rw DIR]... [--state DIR]... [--board DIR] [--hide PATH]... [--hide
 - `--rw DIR`: a folder it may change, usually `{cwd}` in `cmd_edit`. If the folder is a git
   worktree, the repository's `.git` folder is added too, so `git commit` works.
 - `--state DIR`: a folder the program keeps its own data in (sessions, caches).
-- `--board DIR`: usually `{board}`. Only `board.db` and `runs/` become writable, never `agents.json` or `checks/`.
+- `--board DIR`: usually `{board}`. Only `board.db` and `runs/` become writable, never `agents.json`, `checks/` or `approvals/`.
 - `--hide PATH`, `--hide-secrets`: places it may not read. `--hide-secrets` covers `~/.ssh`,
   `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`,
   `~/.git-credentials` and every `.env` file.

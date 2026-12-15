@@ -120,6 +120,7 @@ RUN = "run"
 COMMIT = "commit"
 HOOK = "hook"
 APPROVED = "approved"
+HELD = "held"  # the board had it free, but no approval covers it
 CANCELLED = "cancelled"
 REOPENED = "reopened"
 FAN_OUT = "fan-out"

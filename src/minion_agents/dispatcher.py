@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
-from . import checks
+from . import approvals, checks
 from .agents import outside_roots, uses_model
 from .board import attempt_number, claim, done, last_session, release, remove_run_logs
 from .config import load_config
@@ -112,6 +112,7 @@ class Pass:
                 f"WHERE id = :id AND {CLAIMABLE}", {"now": now(), "id": task["id"]}).rowcount == 1
             if not changed:
                 return
+            approvals.forget(self.board, task["id"])  # `reopen` gives it again
             log(self.conn, task["id"], "dispatcher", BLOCKED, text)
         self.say(f"{task['id']} {why}")
         self.fire(BLOCKED, task["id"], task["assignee"] or "", text)
@@ -123,12 +124,15 @@ class Pass:
         cwd = start_folder(task, spec, self.board)
         limit = spec.get("timeout", self.timeout)
         try:
-            token = claim(conn, task_id, agent, ttl=limit + 60, steal=True)
+            token = claim(conn, task_id, agent, ttl=limit + 60, steal=True, task=task)
         except sqlite3.OperationalError as err:  # locked for over 5 s: the runs already going must not die for it
             self.say(f"{task_id} could not be claimed ({err}); left for the next pass")
             return False
-        if not token:
-            return False  # someone else took it first
+        if not token:  # someone else took it first, or nobody approved it
+            fresh = get(conn, task_id)
+            if fresh is not None and fresh["held"]:
+                self.say(f"{task_id} held: nobody approved it as it is now; read it, then `minion-agents ok {task_id}`")
+            return False
         self.say(f"{task_id} -> {agent}")
         before = git_snapshot(cwd) if task["commit_changes"] else None
         cmd, session = command_and_session(conn, task, agent, spec)

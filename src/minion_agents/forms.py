@@ -4,6 +4,7 @@ import os
 from . import paths
 from .config import load_config
 from .board import ME, add, check_new_task
+from .db import get
 
 
 def add_from_answers(conn, answers, follows=None):
@@ -34,4 +35,6 @@ def add_from_answers(conn, answers, follows=None):
                       edit=level in ("e", "c"), commit=level == "c", follows=follows, hold=hold)
     except ValueError as err:  # the task it follows was deleted since the check above
         return None, f"cancelled: {err}"
+    if not hold and get(conn, task_id)["held"]:
+        return task_id, f"added {task_id}, held: the approval could not be kept next to the board"
     return task_id, f"added {task_id}"

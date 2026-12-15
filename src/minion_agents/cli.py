@@ -376,8 +376,12 @@ def cmd_add(a, conn):
                           model=a.model, after=a.after, until=a.until)
             print("\n".join(ids))
         else:
-            print(add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, folder, a.by, a.edit, a.commit,
-                      a.follow, a.hold, model=a.model, after=a.after, until=a.until))
+            ids = [add(conn, a.title, a.body, a.to[0] if a.to else None, a.strict, folder, a.by, a.edit, a.commit,
+                      a.follow, a.hold, model=a.model, after=a.after, until=a.until)]
+            print(ids[0])
+        if not a.hold and any(get(conn, i)["held"] for i in ids):
+            print("held: this program may not approve an edit task (it cannot write next to the board); "
+                  "a person can, with `minion-agents ok`", file=sys.stderr)
     except ValueError as err:  # the task it follows was deleted since the check above
         sys.exit(f"refused: {err}")
     except OSError as err:
@@ -493,7 +497,12 @@ def cmd_delete(a, conn):
 
 def cmd_ok(a, conn):
     need(get(conn, a.id), f"no task {a.id}")
-    released = approve(conn, a.id, a.by)
+    try:
+        released = approve(conn, a.id, a.by)
+    except ValueError as err:
+        sys.exit(f"refused: {err}")
+    except OSError as err:
+        sys.exit(f"refused: the approval could not be kept next to the board: {err}")
     need(released, approved_text(conn, a.id, released))
     print(approved_text(conn, a.id, released))
 
