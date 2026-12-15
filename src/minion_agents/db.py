@@ -129,12 +129,19 @@ def now():
     return time.time()
 
 
+class Board(sqlite3.Connection):
+    """A connection that knows the folder the board was opened in. SQLite follows a link in place of board.db,
+    and an agent may write that file, so asking SQLite could name a folder of the agent's choosing."""
+    folder = None
+
+
 def connect(path=None):
     """Open the board, making it if needed. The board file is readable by this user only; so is a folder made here."""
     path = Path(path) if path else paths.db_file()
     paths.private_dir(path.parent)
     paths.private_file(path)  # SQLite gives the WAL and lock files the same mode as the board
-    conn = sqlite3.connect(path, timeout=5, isolation_level=None)
+    conn = sqlite3.connect(path, timeout=5, isolation_level=None, factory=Board)
+    conn.folder = Path(os.path.abspath(path)).parent
     conn.row_factory = sqlite3.Row
     try:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tasks'").fetchone():
@@ -261,6 +268,8 @@ def log(conn, task_id, agent, kind, text=""):
 
 def board_dir(conn):
     """The folder holding the board file."""
+    if getattr(conn, "folder", None):
+        return conn.folder
     return Path(conn.execute("PRAGMA database_list").fetchone()["file"]).parent
 
 

@@ -119,6 +119,8 @@ def agent_problems(name, spec):
         found += placeholder_problems(command, KNOWN_FIELDS, f"{name}.{key}")
     if "model" in spec and not (isinstance(spec["model"], str) and spec["model"].strip()):
         found.append(f"{name}: model must be a model name, not {spec['model']!r}")
+    elif "model" in spec and spec["model"].startswith("-"):
+        found.append(f"{name}: model must be a model name, not the option {spec['model']!r}")
     elif uses_model(spec) and "model" not in spec:
         found.append(f'{name}: a command uses {{model}}, so the agent needs a default "model" for tasks that name none')
     reply = spec.get("reply", "stdout")

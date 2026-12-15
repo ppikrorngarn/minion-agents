@@ -7,12 +7,14 @@ import time
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
+from . import checks
 from .agents import outside_roots, uses_model
 from .board import attempt_number, claim, done, last_session, release, remove_run_logs
 from .config import load_config
 from .db import BLOCKED, CLAIMABLE, COMMIT, DONE, FAILED, FREE, HOOK, LIMITED, RUN, SESSION, board_dir, get, log, now, \
     open_deps_sql, tx
 from .limits import COOLDOWN_MIN, LIMIT_HIT, TRANSIENT, TRANSIENT_HITS, TRANSIENT_MIN, classify, limit_reason
+from .paths import is_plain_name
 from .routing import pick_agent, rest_ends, set_down
 from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, reset_stop, run_agent, run_check, \
     run_hook, stop_all, CHECK_TIMEOUT
@@ -240,7 +242,9 @@ def run_pending_checks(conn, say, timeout, tried, every=0):
             if not lease_check(conn, row, timeout, every):
                 continue
             tried.add(key)
-            if row["cwd"] and not os.path.isdir(row["cwd"]):
+            if not checks.allowed(board_dir(conn), row["task_id"], row["cmd"], row["cwd"]):
+                code, line = 126, "not run: the board has this check, but nobody gave it to `add` (see checks in the README)"
+            elif row["cwd"] and not os.path.isdir(row["cwd"]):
                 code, line = 127, f"no folder {row['cwd']}"  # run elsewhere, it could answer for the wrong project
             else:
                 try:
@@ -313,12 +317,18 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
                         p.pending.remove(task_id)  # deleted since the pass listed it
                         say(f"{task_id} was deleted; skipped")
                         continue
+                    if not is_plain_name(task_id):  # it names the folder of the run's log
+                        p.pending.remove(task_id)
+                        say(f"{task_id!r} is not a plain task ID; skipped")
+                        continue
                     if task["assignee"] and task["assignee"] not in agents:
                         p.pending.remove(task_id)  # no starter for this name: someone pulls the task by hand
                         continue
                     agent, why = pick_agent(conn, task, agents, busy)
-                    if agent and task["edit"] and outside_roots(task["cwd"] or str(p.board), roots):
+                    if agent and (task["edit"] or task["commit_changes"]) and outside_roots(task["cwd"] or str(p.board), roots):
                         agent, why = None, "blocked: " + outside_roots(task["cwd"] or str(p.board), roots)
+                    if agent and (task["model"] or "").startswith("-"):
+                        agent, why = None, f"blocked: {task['model']!r} is an option, not a model"
                     if why == "busy":
                         continue  # its agent is running another task; look again when a run ends
                     if why == "waiting":

@@ -640,6 +640,12 @@ person's call: it is refused inside a dispatched run, like `ok`. It works with
 `--after`, `--hold`, `--follow` and fan-out, and `delete` removes the checks
 with the task.
 
+`add` also leaves a file for each check in the `checks` folder next to the
+board, and the dispatcher runs only a check that has one, for the same task,
+command and folder. An agent that can write the board but not that folder, as
+under `examples/confine.sh`, cannot make the dispatcher run a command. `show`
+says `not run` for a check without its file: add the task again, or `ok` it.
+
 ## Sessions and follow-ups
 
 For an agent with a `session` pattern, the dispatcher saves the session ID
@@ -696,6 +702,17 @@ checks that the file came out of that workflow run.
   its own work. It is not a security boundary: every agent runs as you, and
   a program that unsets the variable gets the plain board back. Keep `cmd`
   as narrow as the agent's own flags allow.
+- The dispatcher runs outside every agent's limits, so it treats what an agent
+  can write as data. A command on the board runs only if `add` was given it
+  ("Waiting on an outside check"). Run logs are written without following
+  links. A session ID or model that starts with `-` is not passed on. For a
+  `--commit` task, a repository whose own git config names a program (a
+  filter other than Git LFS, or a signing program) is not committed, and the
+  `commit` event says so; put that setting in your global git config if you
+  want it.
+- An agent that can write the board can still add, change, approve or finish
+  tasks there, also a task added with `--hold`. `$roots` limits which folders
+  such a task may edit.
 - On macOS, `examples/confine.sh` can hold an agent to its folder and hide your keys; see
   "Tighter limits on macOS" below.
 - `"$roots"` in `agents.json` names the folders an edit task may point at.
