@@ -292,7 +292,8 @@ files that were clean before and changed during the run:
   dispatcher's own git commands, because the agent worked inside the
   repository and could have written them; they would run as you, outside the
   agent's sandbox. A run that changed `.git/config` commits nothing, and the
-  board says so.
+  board says so. Neither does a repository whose own git config names a filter
+  (other than Git LFS) or a signing program; see "Safety".
 
 The outcome is a `commit` event on the task (`minion-agents show <id>`). Two
 `--commit` tasks in the same repository at the same time (`--jobs` above 1)
@@ -492,8 +493,8 @@ Placeholders: `{prompt}` is the task text, `{cwd}` the folder the run starts in 
 `{out}` a temporary file path, `{board}` the folder holding the board file
 (an agent needs write access there to leave notes). Think before you give it:
 with `--home`, `MINION_AGENTS_HOME` or the macOS default, that folder also holds
-`agents.json`, so an agent that may write there may rewrite what every agent is
-allowed to do. The presets do not give it.
+`agents.json` and `checks`, so an agent that may write there may rewrite what every agent is
+allowed to do, or have the dispatcher run a command. The presets do not give it.
 
 A command with no `{prompt}` word gets the task text on standard input
 instead. Prefer that when the program reads its prompt from stdin: a prompt
@@ -555,7 +556,7 @@ A top-level `"$roots"` lists the folders an edit task may point at:
 ```
 
 With it set, an edit or commit task with a `--cwd` outside every root is
-refused by `minion-agents add` and the UI's add form alike, and an edit task
+refused by `minion-agents add` and the UI's add form alike, and one
 that reaches the board anyway is blocked by the dispatcher instead of run.
 Without it, any folder goes.
 
@@ -643,7 +644,7 @@ with the task.
 `add` also leaves a file for each check in the `checks` folder next to the
 board, and the dispatcher runs only a check that has one, for the same task,
 command and folder. An agent that can write the board but not that folder, as
-under `examples/confine.sh`, cannot make the dispatcher run a command. `show`
+under `examples/confine.sh`, cannot have the dispatcher run a check of its own. `show`
 says `not run` for a check without its file: add the task again, or `ok` it.
 
 ## Sessions and follow-ups
@@ -741,7 +742,7 @@ confine.sh [--rw DIR]... [--state DIR]... [--board DIR] [--hide PATH]... [--hide
 - `--rw DIR`: a folder it may change, usually `{cwd}` in `cmd_edit`. If the folder is a git
   worktree, the repository's `.git` folder is added too, so `git commit` works.
 - `--state DIR`: a folder the program keeps its own data in (sessions, caches).
-- `--board DIR`: usually `{board}`. Only `board.db` and `runs/` become writable, never `agents.json`.
+- `--board DIR`: usually `{board}`. Only `board.db` and `runs/` become writable, never `agents.json` or `checks/`.
 - `--hide PATH`, `--hide-secrets`: places it may not read. `--hide-secrets` covers `~/.ssh`,
   `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`,
   `~/.git-credentials` and every `.env` file.
@@ -749,8 +750,9 @@ confine.sh [--rw DIR]... [--state DIR]... [--board DIR] [--hide PATH]... [--hide
 - `--allow-writes`: no write limits, for a program that has its own (Codex, Claude Code) and only
   needs `--hide-secrets` or `--no-ssh`.
 
-Temporary folders are always writable. Everything else is read-only for the command. Copy the
-script somewhere outside the board's reach, make it executable, and put it in front of an agent's
+Temporary folders are always writable, so never keep `agents.json` or this script in one.
+Everything else is read-only for the command. Copy the
+script somewhere outside the agents' reach, make it executable, and put it in front of an agent's
 commands. For an agent added with `agent add --preset opencode`, open `agent edit` and put these
 words in front of the preset's `cmd_edit`, keeping the preset's own words after `--`:
 

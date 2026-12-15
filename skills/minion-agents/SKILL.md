@@ -73,6 +73,13 @@ minion-agents show <id>                # read the result
   `--commit` when the dispatcher should commit what it changed.
 - `--follow <id>` continues an earlier task's conversation with the same
   agent, resuming its session when the agent supports that.
+- `--after <id>`: the task waits until that one is done. Repeat it to wait on
+  several.
+- `--model <name>`, with `--to`: the model that agent runs, if its commands
+  take one. The task then never moves to another agent.
+- `--until '<shell command>'`: the task waits until the command exits 0, for
+  example until a merge. It runs as the person, outside any agent's limits, so
+  it is refused inside a run the dispatcher started.
 - `--to` twice or more: one strict task per agent with the same brief;
   `minion-agents compare <id>` shows the answers together.
 - `--hold`: nobody may take the task until a person runs `minion-agents ok <id>`. Use
@@ -109,8 +116,9 @@ minion-agents add "Add the keep rules" --body-file step-1.md --follow <id> --to 
   result, so ask for a short reply. The same agent resumes its session
   instead, when it supports that. For a fresh start, leave `--follow` out and
   put what matters in the brief.
-- `--follow` does not wait for the earlier task. Add the next step after the
-  earlier one is done.
+- `--follow` does not wait for the earlier task. Add the next step after you
+  have read the earlier reply. When nobody needs to read it first, add the step
+  at once with `--follow <id> --after <id>`.
 - In each brief, say what to do when something looks wrong but is outside the
   step: mention it in the reply and carry on.
 - Pick the step size to suit the agent. Some handle a long task well; others
