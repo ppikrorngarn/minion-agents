@@ -14,6 +14,7 @@ dispatcher log (dispatch.log). Each is found the first way that applies:
 
 Use MINION_AGENTS_HOME to develop or try things out without touching the real board.
 """
+import contextlib
 import os
 import shutil
 import sqlite3
@@ -153,6 +154,50 @@ def private_file(path, text=None):
         if text is not None:
             f.write(text)
     os.chmod(path, 0o600)
+    return path
+
+
+def is_plain_name(name):
+    """Whether `name` is one file or folder name, not a path that leads somewhere else."""
+    return bool(name) and name not in (".", "..") and not any(c in name for c in ("/", os.sep, "\0"))
+
+
+def write_under(base, names, text):
+    """Write `text` to base/names..., readable by this user only, for folders below `base` that an agent may write too.
+
+    A link found on the way is refused, and one in place of the file is replaced, never followed: this program
+    writes with the person's rights, so following it would change a file of the agent's choosing.
+    """
+    if not all(is_plain_name(name) for name in names):
+        raise OSError(f"not plain names: {names!r}")
+    path = Path(base).joinpath(*names)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if os.name == "nt":  # no dir_fd there
+        folder = Path(base)
+        for name in names[:-1]:
+            folder = folder / name
+            if folder.is_symlink():
+                raise OSError(f"{folder} is a link")
+            private_dir(folder)
+        path.unlink(missing_ok=True)
+        out = os.open(path, flags, 0o600)
+    else:
+        # Each step starts from the folder already open, so nothing can be swapped in behind the check.
+        at = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for name in names[:-1]:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, 0o700, dir_fd=at)
+                below = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+                os.close(at)
+                at = below
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(names[-1], dir_fd=at)
+            out = os.open(names[-1], flags | os.O_NOFOLLOW, 0o600, dir_fd=at)
+        finally:
+            os.close(at)
+    with os.fdopen(out, "w", errors="backslashreplace") as f:
+        f.write(text)
     return path
 
 

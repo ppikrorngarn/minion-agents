@@ -50,7 +50,8 @@ def session_to_resume(conn, task, agent, spec):
     session = last_session(conn, task["id"], agent)[1]
     if session is None and task["follows"]:
         session = last_session(conn, task["follows"], agent)[1]
-    return session
+    # The board is the agents' to write, and this becomes a word of the command: an option is no session.
+    return None if session and session.startswith("-") else session
 
 
 def command_and_session(conn, task, agent, spec):
@@ -68,8 +69,6 @@ def write_trace(path, cmd, cwd, started, mono, proc, outcome, stdin=None):
     if path is None:
         return
     try:
-        paths.private_dir(path.parent.parent)  # runs/
-        paths.private_dir(path.parent)         # runs/<task>/
         head = [f"command: {' '.join(cmd)}", f"cwd: {cwd}",
                 f"started: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started))}",
                 f"outcome: {outcome}", f"seconds: {time.monotonic() - mono:.0f}"]
@@ -77,7 +76,8 @@ def write_trace(path, cmd, cwd, started, mono, proc, outcome, stdin=None):
         streams += [("stdout", getattr(proc, "stdout", None)), ("stderr", getattr(proc, "stderr", None))]
         body = "".join(f"\n--- {name} ---\n{text if isinstance(text, str) else (text or b'').decode(errors='replace')}"
                        for name, text in streams)
-        paths.private_file(path, "\n".join(head) + "\n" + body)
+        # runs/<task>/<attempt>-<agent>.log, where agents may write too
+        paths.write_under(path.parents[2], path.parts[-3:], "\n".join(head) + "\n" + body)
     except OSError:
         pass  # a missing trace must never fail the run
 
@@ -329,9 +329,14 @@ def run_hook(command, task, agent, kind, text):
 # The agent worked inside the repository, so its .git folder may hold what the
 # agent wrote. Hooks and the file-system monitor are programs git would start
 # from there, as this user and outside the agent's sandbox, so they are off for
-# every git command here, and a run that changed .git/config commits nothing.
+# every git command here, and a run that changed .git/config commits nothing. Filters
+# and signing programs cannot be turned off without knowing their names, so a
+# repository whose own config names one is left alone; see own_programs.
 
-GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+            "-c", "gc.auto=0", "-c", "maintenance.auto=false"]  # a commit may start a cleanup, which has hooks too
+# Nothing here needs another repository, but git fetches an object it misses, with a program the config may name.
+GIT_ENV = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}
 GIT_TIMEOUT = 30  # these run on the dispatcher's main thread, so a stuck git must not hold up the whole pass
 
 
@@ -339,11 +344,35 @@ def git(cwd, *args):
     """Run one git command. A timeout or a missing git is returned as a failed command, so callers check returncode."""
     cmd = ["git", "-C", str(cwd), *GIT_SAFE, *args]
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+        return subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT,
+                              env={**os.environ, **GIT_ENV})
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 1, "", f"timed out after {GIT_TIMEOUT}s")
     except OSError as err:
         return subprocess.CompletedProcess(cmd, 1, "", str(err))
+
+
+# Settings that name a program `git status`, `add` or `commit` would start. GIT_SAFE covers the hooks and the monitor.
+GIT_PROGRAMS = re.compile(r"filter\..*\.(clean|smudge|process)|lfs\.extension\..*\.(clean|smudge)|gpg\.(.+\.)?program|gpg\.ssh\.defaultkeycommand", re.I | re.S)
+LFS = {"git-lfs clean -- %f", "git-lfs smudge -- %f", "git-lfs filter-process"}  # what `git lfs install --local` writes
+
+
+def own_programs(top):
+    """The settings in the repository's own config, or a file it includes, that name a program to start.
+
+    The person's own config (global, system) is theirs, so it is not looked at. Reading config starts nothing.
+    None when git cannot say.
+    """
+    listed = git(top, "config", "--list", "--show-scope", "-z")
+    if listed.returncode:
+        return None
+    parts = listed.stdout.split("\0")
+    found = []
+    for scope, entry in zip(parts[::2], parts[1::2], strict=False):  # the list ends with an empty part
+        key, _, value = entry.partition("\n")
+        if scope not in ("system", "global", "command") and GIT_PROGRAMS.fullmatch(key) and value not in LFS:
+            found.append(key)
+    return found
 
 
 def _file_hash(path):
@@ -355,6 +384,9 @@ def _file_hash(path):
 
 def git_snapshot(cwd):
     """(repo root, {changed path: content hash}, hash of .git/config) for cwd's repo, or None outside a repo or when git fails.
+
+    A text instead says why the repository is left alone: its own config names a program that git would
+    start here, outside the agent's limits. The agent may write that config, so it is read again each time.
 
     A failed git status must not pass for an empty one: an empty "already changed" set would make every
     file that was dirty before the run look new, and it would be committed.
@@ -370,7 +402,13 @@ def git_snapshot(cwd):
     if config_path.returncode:
         return None
     config = _file_hash(top / config_path.stdout.strip())  # relative to top, or absolute
-    status = git(top, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    programs = own_programs(top)
+    if programs is None:
+        return None
+    if programs:
+        return f"skipped: the repository's own git config names a program to run ({', '.join(programs)}); commit by hand"
+    # A nested repository has a config of its own, so git must not look for changes inside it.
+    status = git(top, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty")
     if status.returncode:  # a stale index.lock, a permissions error: no snapshot is safer than a wrong one
         return None
     parts = status.stdout.split("\0")
@@ -402,10 +440,14 @@ def commit_changes(task, agent, before, reply):
         if probe is not None and not probe.returncode and probe.stdout.strip() == "true":
             return "skipped: git status failed before the run"
         return "skipped: the folder is not in a git repository"
+    if isinstance(before, str):
+        return before
     top, was, config = before
     snapshot = git_snapshot(top)
     if snapshot is None:
         return "skipped: git status failed"
+    if isinstance(snapshot, str):
+        return snapshot
     _, after, config_now = snapshot
     if config_now != config:
         return "skipped: .git/config changed during the run; look at it before committing by hand"

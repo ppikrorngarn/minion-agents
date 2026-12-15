@@ -5,6 +5,7 @@ import secrets
 import shutil
 import sqlite3
 
+from . import checks, paths
 from .agents import outside_roots, uses_model
 from .db import APPROVED, BEAT, CANCELLED, CLAIMABLE, CLAIMED, CREATED, DONE, FAILED, FAILED_BEFORE_REOPEN, FAN_OUT, \
     LIMITED, NOTE, RELEASED, REOPENED, SESSION, board_dir, get, log, now, tx, waiting_sql
@@ -61,6 +62,8 @@ def check_new_task(conn, to=None, strict=False, cwd=None, edit=False, commit=Fal
         model = model or follow_model(earlier, to)
         if edit and not cwd:
             raise ValueError(f"an edit task needs a folder, and {follows} has none to continue in; add it with --cwd")
+    if model and model.startswith("-"):
+        raise ValueError(f"{model!r} is an option, not a model")  # it becomes a word of the agent's command
     if model and not to:
         raise ValueError("a task with a model needs --to: model names differ from program to program")
     if model and agents and not uses_model(agents.get(to) or {}):
@@ -124,7 +127,8 @@ def follow_model(earlier, to):
 
 def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False, commit=False, follows=None,
             hold=False, fanout=None, model=None, after=None, until=None):
-    """One task and its created event, with no transaction of its own: the caller commits.
+    """One task and its created event, with no transaction of its own: the caller commits. Raises OSError when
+    an --until check could not be kept (see checks.py).
 
     `add` uses it alone; `fan_out` uses it for every task of a group inside one
     transaction, so no task is ever on the board without its group.
@@ -155,6 +159,8 @@ def _insert(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=F
             conn.executemany("INSERT INTO task_deps (task_id, after_id) VALUES (?, ?)",
                              [(task_id, dep_id) for dep_id in after])
             conn.executemany("INSERT INTO task_checks (task_id, cmd) VALUES (?, ?)", [(task_id, cmd) for cmd in until])
+            for cmd in until:  # no task without it: a check the dispatcher may not run would wait for ever
+                checks.allow(board_dir(conn), task_id, cmd, cwd)
             log(conn, task_id, by, CREATED, f"to={to or 'anyone'}{' (strict)' if strict else ''}"
                 f"{f', model {model}' if model else ''}, {level}"
                 f"{f', follows {follows}' if follows else ''}{', after ' + ', '.join(after) if after else ''}"
@@ -375,8 +381,10 @@ def remove_run_logs(board, task_id):
     A folder that is not there is fine. Anything else (permissions, a file in
     its place) is reported, so nobody is told the logs are gone when they are not.
     """
-    if not task_id or task_id in (".", "..") or "/" in task_id or os.sep in task_id:
+    if not paths.is_plain_name(task_id):
         return f"{task_id!r} is not a plain task ID; its run logs were left alone"
+    if (board / "runs").is_symlink():  # an agent may write there: what it points at is not ours to remove
+        return f"{board / 'runs'} is a link; the run logs of {task_id} were left alone"
     try:
         shutil.rmtree(board / "runs" / task_id)
     except FileNotFoundError:
@@ -395,12 +403,15 @@ def delete(conn, task_ids, warn=None):
     """
     with tx(conn):
         gone, keep = plan_delete(conn, task_ids)
+        old_checks = [(c["task_id"], c["cmd"], get(conn, task_id)["cwd"]) for task_id in gone for c in checks_of(conn, task_id)]
         for task_id in gone:
             conn.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
             conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             conn.execute("DELETE FROM task_deps WHERE task_id = ? OR after_id = ?", (task_id, task_id))
             conn.execute("DELETE FROM task_checks WHERE task_id = ?", (task_id,))
     board = board_dir(conn)
+    for check in old_checks:
+        checks.forget(board, *check)
     for task_id in gone:
         problem = remove_run_logs(board, task_id)
         if problem and warn:

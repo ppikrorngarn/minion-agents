@@ -380,6 +380,8 @@ def cmd_add(a, conn):
                       a.follow, a.hold, model=a.model, after=a.after, until=a.until))
     except ValueError as err:  # the task it follows was deleted since the check above
         sys.exit(f"refused: {err}")
+    except OSError as err:
+        sys.exit(f"refused: the --until check could not be kept next to the board: {err}")
 
 
 def cmd_list(a, conn):
