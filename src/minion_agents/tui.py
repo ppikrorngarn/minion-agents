@@ -25,7 +25,7 @@ from textual.widgets.option_list import Option
 from . import manage, paths
 from .board import approve, cancel, delete, plan_delete, reopen
 from .config import ConfigError, load_config
-from .db import APPROVED, BEAT, BLOCKED, CANCELLED, CLAIMED, COMMIT, CREATED, DONE, FAILED, FAN_OUT, HOOK, LIMITED, \
+from .db import APPROVED, BEAT, BLOCKED, CANCELLED, CLAIMED, COMMIT, CREATED, DONE, FAILED, FAN_OUT, HELD, HOOK, LIMITED, \
     NOTE, REOPENED, RELEASED, RUN, SESSION, get
 from .dispatcher import RUN_VAR, self_command
 from .forms import add_from_answers
@@ -39,7 +39,7 @@ STATE_STYLE = {"running": "cyan", "blocked": "red", "expired": "yellow", "STALE"
                "ready": "", "waiting": "dim", "held": "magenta", "cancelled": "dim"}
 KIND_STYLE = {CREATED: "dim", CLAIMED: "cyan", NOTE: "yellow", DONE: "green", FAILED: "red",
               LIMITED: "yellow", BLOCKED: "red", COMMIT: "magenta", REOPENED: "cyan", RELEASED: "dim",
-              BEAT: "dim", SESSION: "dim", APPROVED: "green", FAN_OUT: "dim", CANCELLED: "dim", HOOK: "red",
+              BEAT: "dim", SESSION: "dim", APPROVED: "green", HELD: "magenta", FAN_OUT: "dim", CANCELLED: "dim", HOOK: "red",
               RUN: "dim"}
 LEVELS = [("read only", "r"), ("edit files in the folder", "e"), ("edit, and the dispatcher commits", "c")]
 DEFAULT_THEME = "tokyo-night"
@@ -886,7 +886,10 @@ class BoardApp(App):
 
     def action_approve(self):
         if self.selected:
-            self.say(approved_text(self.conn, self.selected, approve(self.conn, self.selected)))
+            try:
+                self.say(approved_text(self.conn, self.selected, approve(self.conn, self.selected)))
+            except (ValueError, OSError) as err:
+                self.say(f"not approved: {err}")
             self.refresh_board()
 
     def action_cancel(self):
