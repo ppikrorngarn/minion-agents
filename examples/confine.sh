@@ -7,7 +7,8 @@
 # --rw DIR     a folder the command may change (the task's folder). If it is a git worktree, the
 #              repository's own .git folder is added, so `git add` and `git commit` work.
 # --state DIR  a folder the program keeps its own data in (sessions, caches).
-# --board DIR  the board's folder: only board.db and runs/ become writable there, never agents.json.
+# --board DIR the board's folder: only board.db and runs/ become writable there, never agents.json,
+# checks/ or approvals/.
 # --hide PATH  a file or folder the command may not read at all.
 # --hide-secrets  the usual places for keys and tokens: ~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gh,
 #              ~/.docker/config.json, ~/.netrc, ~/.npmrc, ~/.git-credentials, and every file named .env or .env.*
