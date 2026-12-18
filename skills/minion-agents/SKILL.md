@@ -70,7 +70,12 @@ minion-agents show <id>                # read the result
 - `--to X`: X goes first; another agent takes over if X fails. `--strict`:
   only X. No `--to`: the first available agent.
 - `--edit` only when the agent must change files (then `--cwd` is required);
-  `--commit` when the dispatcher should commit what it changed.
+ `--commit` when the dispatcher should commit what it changed. An edit task
+ runs only after a person approves it, once, for its text, agent, model,
+ folder and level. If the program adding it cannot write the `approvals`
+ folder next to the board, as under `examples/confine.sh`, the task is held
+ for a person's `minion-agents ok`; if it changed since it was added, `ok`
+ is refused and it has to be added again.
 - `--follow <id>` continues an earlier task's conversation with the same
   agent, resuming its session when the agent supports that.
 - `--after <id>`: the task waits until that one is done. Repeat it to wait on
