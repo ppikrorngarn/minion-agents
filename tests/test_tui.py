@@ -164,6 +164,17 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("earlier", events)
             self.assertEqual(events.count("word"), 20 * 80)  # not cut
 
+    async def test_an_event_with_brackets_is_shown_as_written(self):
+        # A str in the events table would be read as markup: [red] restyles the line, and [/tmp/out] ends the whole UI.
+        board.note(self.conn, self.first, "bot[dev]", "rm: [/tmp/out]: No such file, see [red]logs[0][/red]")
+        app = self.app()
+        app.selected = self.first
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause()
+            events = table_text(app.query_one("#side").query_one("#d-events"))
+            self.assertIn("bot[dev]", events)
+            self.assertIn("rm: [/tmp/out]: No such file, see [red]logs[0][/red]", events)
+
     async def test_the_task_view_keeps_up_with_a_running_task(self):
         app = self.app()
         async with app.run_test(size=(120, 40)) as pilot:
@@ -816,6 +827,21 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             app.refresh_board()
             await pilot.pause()
             self.assertEqual(len(toasts), 2)  # no repeat
+
+    async def test_a_toast_shows_brackets_as_written(self):
+        # A toast reads a str as markup unless told not to: [odd] would vanish from it, and [/] would end the whole UI.
+        odd = board.add(self.conn, "close the [/] tag [odd]")
+        app = self.app()
+        async with app.run_test(size=(120, 40), notifications=True) as pilot:
+            await pilot.pause()
+            token = board.claim(self.conn, odd, "alpha")
+            board.done(self.conn, odd, "alpha", "ok", token)
+            app.refresh_board()
+            app.say("x[/] paused [dev]")
+            await until(pilot, lambda: len(app.screen.query("Toast")) == 2)
+            shown = "\n".join(str(toast.render()) for toast in app.screen.query("Toast"))
+            self.assertIn("close the [/] tag [odd]", shown)
+            self.assertIn("x[/] paused [dev]", shown)
 
     async def test_layout_follows_the_width(self):
         app = self.app()

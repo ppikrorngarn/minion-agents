@@ -594,8 +594,9 @@ def events_table(conn, task_id, limit=12, cut=300):
         table.add_row("", "", "", Text(f"… {total - len(rows)} earlier", style="dim"))
     for e in reversed(rows):
         body = " ".join(event_text(e).split())[:cut]
+        # Text, not str: the name and the text come from the board, and a str would be read as markup.
         table.add_row(time.strftime("%H:%M:%S", time.localtime(e["at"])),
-                      e["agent"], Text(e["kind"], style=KIND_STYLE.get(e["kind"], "")), body)
+                      Text(e["agent"]), Text(e["kind"], style=KIND_STYLE.get(e["kind"], "")), Text(body))
     return table
 
 
@@ -791,12 +792,12 @@ class BoardApp(App):
                     continue
                 who = holder_of(task)
                 if state == "done":
-                    self.notify(f"{task_id} done by {who}\n{task['title']}", title="✓ done", timeout=8)
+                    self.notify(f"{task_id} done by {who}\n{task['title']}", title="✓ done", timeout=8, markup=False)
                 elif state == "blocked":
-                    self.notify(f"{task_id}\n{task['title']}", title="✗ blocked", severity="error", timeout=10)
+                    self.notify(f"{task_id}\n{task['title']}", title="✗ blocked", severity="error", timeout=10, markup=False)
                 elif state == "STALE":
                     self.notify(f"{task_id} ({who}) has said nothing for {self.stale_min} min", title="◐ stale",
-                                severity="warning", timeout=10)
+                                severity="warning", timeout=10, markup=False)
         self.states = {task_id: state for task_id, (state, _) in now.items()}
 
     def show_detail(self):
@@ -819,7 +820,8 @@ class BoardApp(App):
         self.action_open()
 
     def say(self, message):
-        self.notify(message, timeout=6)
+        """A toast with the text as it is: it may hold a title, a name, a path or an error, which are not markup."""
+        self.notify(message, timeout=6, markup=False)
 
     # ---- actions ---------------------------------------------------------
 
