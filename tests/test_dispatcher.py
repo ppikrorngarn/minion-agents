@@ -308,6 +308,16 @@ class DispatchTest(Base):
         self.assertFalse(any("blocked" in line for line in said), said)
 
 
+    def test_a_null_run_time_is_the_default(self):
+        t = board.add(self.conn, "x")
+        dispatcher.dispatch(self.conn, agents={"alpha": {**OK, "timeout": None}}, timeout=30, say=lambda line: None)
+        self.assertEqual(self.status(t), "done")
+
+    def test_the_longest_run_time_works(self):
+        t = board.add(self.conn, "x")
+        dispatcher.dispatch(self.conn, agents={"alpha": OK}, timeout=limits.MAX_RUN_SECONDS, say=lambda line: None)
+        self.assertEqual(self.status(t), "done")
+
     def test_a_dry_run_blocks_nothing_and_runs_no_hook(self):
         hook_path = Path(self.tmp.name) / "blocked.log"
         hook = [PY, "-c", "import sys; open(sys.argv[1], 'a').write('fired')", str(hook_path)]
@@ -581,7 +591,7 @@ class JobsTest(Base):
             cli.main(["dispatch", "--jobs", "0"])
 
     def test_loop_must_be_a_number_of_seconds_above_0(self):
-        for loop in ("0", "-5", "nan", "inf"):
+        for loop in ("0", "-5", "nan", "inf", "1e12"):
             err = io.StringIO()
             with self.subTest(loop=loop), mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), \
                     self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(err):

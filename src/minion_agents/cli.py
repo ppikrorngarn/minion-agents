@@ -17,7 +17,7 @@ from .board import ME, add, approve, beat, cancel, check_new_task, checks_of, cl
 from .config import ConfigError, load_config
 from .db import connect, get
 from .dispatcher import CHECK_EVERY, RUN_VAR, dispatch
-from .limits import COOLDOWN_MIN, MAX_SECONDS
+from .limits import COOLDOWN_MIN, MAX_RUN_SECONDS, MAX_SECONDS
 from .manage import add_agent, edit_agents, open_tasks, presets, remove_agent
 from .routing import MAX_REST_MIN, agent_row, is_up, set_down, set_up
 from .setup import doctor, init
@@ -171,7 +171,8 @@ def build_parser():
     sp = cmd("dispatch", "start agents for free tasks", cmd_dispatch)
     sp.add_argument("--loop", type=float, metavar="SECONDS", help="keep running, one pass every SECONDS")
     sp.add_argument("--timeout", type=int, default=600,
-                    help="seconds one agent run may take unless the agent sets its own \"timeout\" (default 600)")
+                    help="seconds one agent run may take unless the agent sets its own \"timeout\" "
+                         f"(default 600, up to {MAX_RUN_SECONDS})")
     sp.add_argument("--jobs", type=int, default=1, metavar="N",
                     help="run up to N tasks at once; one agent runs one at a time unless it sets \"parallel\" (default 1)")
     sp.add_argument("--dry-run", action="store_true")
@@ -195,8 +196,10 @@ def check_args(a, p):
         p.error(f"--minutes must be a number above 0, up to {MAX_REST_MIN}")  # as in the UI; `up` ends a rest early
     if a.cmd == "dispatch" and a.jobs < 1:
         p.error("--jobs must be 1 or more")
-    if a.cmd == "dispatch" and a.loop is not None and not 0 < a.loop < float("inf"):
-        p.error("--loop must be a number of seconds above 0")
+    if a.cmd == "dispatch" and not 0 < a.timeout <= MAX_RUN_SECONDS:
+        p.error(f"--timeout must be a number of seconds above 0, up to {MAX_RUN_SECONDS}")
+    if a.cmd == "dispatch" and a.loop is not None and not 0 < a.loop <= MAX_RUN_SECONDS:  # Python cannot sleep for any length either
+        p.error(f"--loop must be a number of seconds above 0, up to {MAX_RUN_SECONDS}")
     if a.cmd in ("claim", "next", "beat") and not 0 < a.ttl <= MAX_SECONDS:  # nan and inf are no end at all
         p.error(f"--ttl must be a number of seconds above 0, up to {MAX_SECONDS}")
     if a.cmd == "add":

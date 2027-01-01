@@ -122,7 +122,7 @@ class Pass:
         conn, task_id = self.conn, task["id"]
         spec = self.agents[agent]
         cwd = start_folder(task, spec, self.board)
-        limit = spec.get("timeout", self.timeout)
+        limit = spec.get("timeout") or self.timeout  # null in agents.json is the same as leaving it out
         try:
             token = claim(conn, task_id, agent, ttl=limit + 60, steal=True, task=task)
         except sqlite3.OperationalError as err:  # locked for over 5 s: the runs already going must not die for it
