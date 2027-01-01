@@ -806,6 +806,21 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(len(toasts), 2)  # no repeat
 
+    async def test_a_toast_shows_brackets_as_written(self):
+        # A toast reads a str as markup unless told not to: [odd] would vanish from it, and [/] would end the whole UI.
+        odd = board.add(self.conn, "close the [/] tag [odd]")
+        app = self.app()
+        async with app.run_test(size=(120, 40), notifications=True) as pilot:
+            await pilot.pause()
+            token = board.claim(self.conn, odd, "alpha")
+            board.done(self.conn, odd, "alpha", "ok", token)
+            app.refresh_board()
+            app.say("x[/] paused [dev]")
+            await until(pilot, lambda: len(app.screen.query("Toast")) == 2)
+            shown = "\n".join(str(toast.render()) for toast in app.screen.query("Toast"))
+            self.assertIn("close the [/] tag [odd]", shown)
+            self.assertIn("x[/] paused [dev]", shown)
+
     async def test_layout_follows_the_width(self):
         app = self.app()
         async with app.run_test(size=(140, 40)) as pilot:
