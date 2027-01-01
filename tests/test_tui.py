@@ -164,6 +164,17 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("earlier", events)
             self.assertEqual(events.count("word"), 20 * 80)  # not cut
 
+    async def test_an_event_with_brackets_is_shown_as_written(self):
+        # A str in the events table would be read as markup: [red] restyles the line, and [/tmp/out] ends the whole UI.
+        board.note(self.conn, self.first, "bot[dev]", "rm: [/tmp/out]: No such file, see [red]logs[0][/red]")
+        app = self.app()
+        app.selected = self.first
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause()
+            events = table_text(app.query_one("#side").query_one("#d-events"))
+            self.assertIn("bot[dev]", events)
+            self.assertIn("rm: [/tmp/out]: No such file, see [red]logs[0][/red]", events)
+
     async def test_the_task_view_keeps_up_with_a_running_task(self):
         app = self.app()
         async with app.run_test(size=(120, 40)) as pilot:
