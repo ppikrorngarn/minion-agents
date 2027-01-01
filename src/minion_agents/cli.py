@@ -19,7 +19,7 @@ from .db import connect, get
 from .dispatcher import CHECK_EVERY, RUN_VAR, dispatch
 from .limits import COOLDOWN_MIN, MAX_SECONDS
 from .manage import add_agent, edit_agents, open_tasks, presets, remove_agent
-from .routing import agent_row, is_up, set_down, set_up
+from .routing import MAX_REST_MIN, agent_row, is_up, set_down, set_up
 from .setup import doctor, init
 from . import paths
 from .view import for_whom, level_of, list_tasks, parse_when, render_compare, render_status, render_task, shown_status, waiting_text, \
@@ -191,8 +191,8 @@ def build_parser():
 
 def check_args(a, p):
     """Per-command argument checks, before anything touches the board."""
-    if a.cmd == "down" and not 0 < a.minutes < float("inf"):
-        p.error("--minutes must be a number above 0")  # a rest without an end cannot be shown; `up` ends one early
+    if a.cmd == "down" and not 0 < a.minutes <= MAX_REST_MIN:
+        p.error(f"--minutes must be a number above 0, up to {MAX_REST_MIN}")  # as in the UI; `up` ends a rest early
     if a.cmd == "dispatch" and a.jobs < 1:
         p.error("--jobs must be 1 or more")
     if a.cmd == "dispatch" and a.loop is not None and not 0 < a.loop < float("inf"):

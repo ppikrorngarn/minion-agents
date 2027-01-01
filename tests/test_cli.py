@@ -429,7 +429,7 @@ class DownUpTest(Base):
 
     def test_down_takes_minutes_the_board_can_show(self):
         # `down alpha --minutes inf` was kept, and then status, agents and the UI ended with an OverflowError.
-        for minutes in ("inf", "nan", "0", "-5"):
+        for minutes in ("inf", "nan", "0", "-5", "1e308", "1e18", "100001"):  # 1e308 is inf in seconds
             err = io.StringIO()
             with self.subTest(minutes=minutes), mock.patch.dict(os.environ, self.env), \
                     self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(err):
@@ -438,7 +438,7 @@ class DownUpTest(Base):
             self.assertIn("--minutes must be", err.getvalue())
         self.assertTrue(routing.is_up(self.conn, "alpha"))
         with mock.patch.dict(os.environ, self.env), contextlib.redirect_stdout(io.StringIO()) as out:
-            cli.main(["down", "alpha", "--minutes", "525600"])  # a year is fine
+            cli.main(["down", "alpha", "--minutes", "100000"])  # the longest the UI takes too
             cli.main(["status"])
             cli.main(["agents"])
         self.assertIn("alpha", out.getvalue())

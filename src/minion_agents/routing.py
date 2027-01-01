@@ -5,6 +5,8 @@ from .board import failed_agents
 from .db import now
 from .limits import MAX_ATTEMPTS
 
+MAX_REST_MIN = 100000  # the longest pause by hand: 69 days. A time too far off cannot be shown
+
 
 def set_down(conn, name, minutes, reason=""):
     conn.execute(
