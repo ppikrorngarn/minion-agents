@@ -109,6 +109,17 @@ class FanOutTest(Base):
         t = self.cli("add", "x", "--body", "no braces", "--fill", "UNUSED=1").strip()  # an extra fill is harmless
         self.assertEqual(db.get(self.conn, t)["body"], "no braces")
 
+    def test_a_filled_value_may_hold_braces_of_its_own(self):
+        brief = Path(self.tmp.name) / "brief.md"
+        brief.write_text("Review this script:\n{SCRIPT}\nfor {TICKET}.")
+        script = Path(self.tmp.name) / "deploy.sh"
+        script.write_text('echo "${HOME}/bin" {A} {TICKET}\n')
+        t = self.cli("add", "x", "--body-file", str(brief), "--fill", f"SCRIPT=@{script}", "--fill", "TICKET=ABC-1").strip()
+        self.assertEqual(db.get(self.conn, t)["body"],
+                         'Review this script:\necho "${HOME}/bin" {A} {TICKET}\nfor ABC-1.')  # the value goes in as it is
+        err = self.refused("add", "x", "--body-file", str(brief), "--fill", f"SCRIPT=@{script}")
+        self.assertIn("{TICKET}", err); self.assertNotIn("{A}", err); self.assertNotIn("{HOME}", err)
+
     def test_old_board_gains_the_fanout_column(self):
         path = Path(self.tmp.name) / "old.db"
         old = sqlite3.connect(path)
