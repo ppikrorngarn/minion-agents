@@ -213,17 +213,24 @@ def inside(path, root):
 VARIABLES = ("MINION_AGENTS_HOME", "MINION_AGENTS_DB", "MINION_AGENTS_AGENTS", "MINION_AGENTS_LOG")
 
 
+def _platform_variables():
+    """The variables that move the platform's own folders, see _platform_dirs."""
+    return {"darwin": (), "win32": ("APPDATA", "LOCALAPPDATA")}.get(
+        sys.platform, ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"))
+
+
 def is_sandboxed():
     """True when any of the variables above moved a file away from the platform default."""
     return any(os.environ.get(v) for v in VARIABLES)
 
 
 def make_absolute():
-    """Rewrite each of the variables above that is set as a full path.
+    """Rewrite each variable that says where the files are as a full path, when it is set.
 
     Every program this one starts inherits them: an agent, a check, a hook, the UI's dispatcher. An agent
     starts in its task's folder, where a relative path would name another board, made empty on first use.
+    A ".." stays as it is: after a link, dropping it would name another folder.
     """
-    for var in VARIABLES:
+    for var in VARIABLES + _platform_variables():
         if os.environ.get(var):
-            os.environ[var] = os.path.abspath(os.path.expanduser(os.environ[var]))
+            os.environ[var] = str(Path.cwd() / Path(os.environ[var]).expanduser())

@@ -220,6 +220,22 @@ class PathsTest(unittest.TestCase):
             self.assertEqual(os.environ["MINION_AGENTS_LOG"], os.path.join(os.path.expanduser("~"), "x.log"))
             self.assertNotIn("MINION_AGENTS_HOME", os.environ)
 
+    def test_a_path_through_a_link_still_names_the_same_folder(self):
+        # link/../board is next to the folder the link points at, not next to the link.
+        up = os.path.join("link", "..", "board")
+        with self.env(MINION_AGENTS_HOME=up, MINION_AGENTS_DB=os.path.abspath("link") + os.sep + os.path.join("..", "b.db")):
+            whole = os.environ["MINION_AGENTS_DB"]
+            paths.make_absolute()
+            self.assertEqual(os.environ["MINION_AGENTS_HOME"], os.path.join(os.getcwd(), up))
+            self.assertEqual(os.environ["MINION_AGENTS_DB"], whole)
+
+    def test_relative_platform_folders_are_made_full_paths_too(self):
+        for platform, var in (("linux", "XDG_DATA_HOME"), ("win32", "LOCALAPPDATA")):
+            with self.subTest(platform=platform), self.env(**{var: "data"}), mock.patch.object(sys, "platform", platform):
+                paths.make_absolute()
+                self.assertEqual(os.environ[var], os.path.join(os.getcwd(), "data"))
+                self.assertEqual(paths.db_file(), Path(os.getcwd()) / "data" / "minion-agents" / "board.db")
+
     def test_the_app_starts_itself_the_right_way(self):
         self.assertEqual(dispatcher.self_command(), [sys.executable, "-m", "minion_agents"])
         with mock.patch.object(sys, "frozen", True, create=True):
