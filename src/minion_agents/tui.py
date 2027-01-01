@@ -593,8 +593,9 @@ def events_table(conn, task_id, limit=12, cut=300):
         table.add_row("", "", "", Text(f"… {total - len(rows)} earlier", style="dim"))
     for e in reversed(rows):
         body = " ".join(event_text(e).split())[:cut]
+        # Text, not str: the name and the text come from the board, and a str would be read as markup.
         table.add_row(time.strftime("%H:%M:%S", time.localtime(e["at"])),
-                      e["agent"], Text(e["kind"], style=KIND_STYLE.get(e["kind"], "")), body)
+                      Text(e["agent"]), Text(e["kind"], style=KIND_STYLE.get(e["kind"], "")), Text(body))
     return table
 
 
