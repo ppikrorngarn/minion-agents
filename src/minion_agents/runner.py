@@ -206,6 +206,8 @@ def read_reply(mode, proc, out, session_re=None):
     elif mode.startswith("json:"):
         try:
             data = json.loads(proc.stdout)
+            if not isinstance(data, dict):  # a list or a bare string has no key to look under
+                raise ValueError("not a JSON object")
             reply, ok = str(data.get(mode[5:], "")).strip(), ok and not data.get("is_error")
         except ValueError:
             ok = False
