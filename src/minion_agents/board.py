@@ -1,7 +1,6 @@
 """Tasks and events: add, claim, note, beat, done, release, reopen, cancel, delete."""
 import contextlib
 import hashlib
-import math
 import os
 import secrets
 import shutil
@@ -11,6 +10,7 @@ from . import approvals, checks, paths
 from .agents import outside_roots, uses_model
 from .db import APPROVED, BEAT, CANCELLED, CLAIMABLE, CLAIMED, CREATED, DONE, FAILED, FAILED_BEFORE_REOPEN, FAN_OUT, HELD, \
     LIMITED, NOTE, RELEASED, REOPENED, SESSION, board_dir, get, log, now, tx, waiting_sql
+from .limits import MAX_SECONDS
 
 ME = os.environ.get("MINION_AGENTS_AGENT", "human")
 
@@ -186,8 +186,8 @@ def add(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False
 
 
 def _check_ttl(ttl):
-    if not math.isfinite(ttl):  # SQLite keeps nan as NULL, and a claim without an end cannot be shown
-        raise ValueError(f"ttl must be a number of seconds, not {ttl!r}")
+    if not 0 < ttl <= MAX_SECONDS:  # also nan, which SQLite keeps as NULL: a claim without an end cannot be shown
+        raise ValueError(f"ttl must be a number of seconds above 0, up to {MAX_SECONDS}, not {ttl!r}")
 
 
 def claim(conn, task_id, agent, ttl=900, steal=False, task=None):

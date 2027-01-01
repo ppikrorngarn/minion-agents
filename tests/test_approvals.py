@@ -7,6 +7,7 @@ import contextlib
 import io
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -78,7 +79,8 @@ class ApprovalsTest(Base):
 
     def test_a_task_whose_dispatcher_died_can_be_taken_again(self):
         t = self.edit()
-        self.assertTrue(board.claim(self.conn, t, "a", ttl=-5))  # a claim that has run out
+        self.assertTrue(board.claim(self.conn, t, "a", ttl=0.01))
+        time.sleep(0.05)  # the claim has run out, also on Windows, whose clock ticks in ~15 ms
         self.run_pass()
         self.assertEqual((self.status(t), self.runs()), ("done", 1))
 
