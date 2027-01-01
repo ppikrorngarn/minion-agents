@@ -549,7 +549,12 @@ class NewBoardTest(Base):
         maker = sqlite3.connect(path, isolation_level=None)
         self.addCleanup(maker.close)
         maker.execute("BEGIN IMMEDIATE")  # what another program holds while it makes the tables
-        opened = []
+        opened, tried = [], threading.Event()
+        real_sleep = time.sleep
+
+        def sleep(seconds):  # the opener found the board locked and is about to try again
+            tried.set()
+            real_sleep(seconds)
 
         def opener():
             try:
@@ -560,11 +565,13 @@ class NewBoardTest(Base):
                 opened.append(err)
 
         thread = threading.Thread(target=opener)
-        thread.start()
-        time.sleep(0.3)
-        maker.execute("COMMIT")
-        thread.join(30)
+        with mock.patch.object(db.time, "sleep", sleep):
+            thread.start()
+            waited = tried.wait(30)
+            maker.execute("COMMIT")
+            thread.join(30)
         self.assertEqual(opened, [db.SCHEMA_VERSION])  # not "database is locked"
+        self.assertTrue(waited)
 
     def test_a_board_an_older_version_left_half_made_is_completed(self):
         statements = [s for s in db.SCHEMA.split(";") if s.strip()]
