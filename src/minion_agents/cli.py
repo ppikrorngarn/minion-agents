@@ -240,8 +240,9 @@ def prepare_brief(a, p):
                 except OSError as err:
                     p.error(f"--fill {key}: {err}")
             fills[key] = value
+        # Looked for in the brief as written, not in what was filled in: a value may hold braces of its own.
+        left = sorted({m.group(1) for m in PLACEHOLDER.finditer(a.body)} - set(fills))
         a.body = PLACEHOLDER.sub(lambda m: fills.get(m.group(1), m.group(0)), a.body)
-        left = sorted({m.group(1) for m in PLACEHOLDER.finditer(a.body)})
         if left:
             p.error("the brief still has " + ", ".join("{" + k + "}" for k in left) + "; fill each with --fill KEY=VALUE")
 
