@@ -4,6 +4,7 @@ import io
 import multiprocessing
 import os
 import sqlite3
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -527,6 +528,52 @@ class MigrationTest(Base):
         self.assertIn("fanout", {c["name"] for c in conn.execute("PRAGMA table_info(tasks)")})
         self.assertTrue(path.with_name("old.db.before-cancel").exists())
 
+
+class NewBoardTest(Base):
+    """Several programs may open a board that does not exist yet at the same moment: the dispatchers at login."""
+
+    def test_an_opener_waits_for_the_one_that_is_making_the_board(self):
+        path = Path(self.tmp.name) / "new.db"
+        maker = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(maker.close)
+        maker.execute("BEGIN IMMEDIATE")  # what another program holds while it makes the tables
+        opened = []
+
+        def opener():
+            try:
+                conn = db.connect(path)
+                opened.append(conn.execute("PRAGMA user_version").fetchone()[0])
+                conn.close()
+            except sqlite3.Error as err:
+                opened.append(err)
+
+        thread = threading.Thread(target=opener)
+        thread.start()
+        time.sleep(0.3)
+        maker.execute("COMMIT")
+        thread.join(30)
+        self.assertEqual(opened, [db.SCHEMA_VERSION])  # not "database is locked"
+
+    def test_a_new_board_is_never_seen_half_made(self):
+        path = Path(self.tmp.name) / "new.db"
+        real, seen = sqlite3.connect, []
+
+        def connect(*args, **kw):
+            conn = real(*args, **kw)
+
+            def look(statement):  # what another opener finds while the events table is being made
+                if statement.lstrip().startswith("CREATE TABLE") and "events" in statement:
+                    other = real(path)
+                    seen.append([row[0] for row in other.execute("SELECT name FROM sqlite_master WHERE type = 'table'")])
+                    other.close()
+
+            if kw.get("factory") is db.Board:
+                conn.set_trace_callback(look)
+            return conn
+
+        with mock.patch.object(db.sqlite3, "connect", connect):
+            db.connect(path).close()
+        self.assertEqual(seen, [[]])  # no tasks table without the rest: an opener would take it for an old board
 
 class AfterTest(Base):
     """`after`: a task stays unclaimable until every task it names is done."""
