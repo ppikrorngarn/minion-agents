@@ -187,8 +187,9 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   fan-out cannot follow an earlier task, since a follow-up continues one
   agent's session.
 - **Fill a brief file.** `--fill KEY=VALUE` replaces `{KEY}` in the brief
-  (`@PATH` takes the value from a file). `add` refuses a brief that still
-  has a `{PLACEHOLDER}`, so a template is never sent half filled.
+  (`@PATH` takes the value from a file). `add` refuses a brief with a
+  `{PLACEHOLDER}` that no `--fill` names, so a template is never sent half
+  filled. Braces inside a value are left as they are.
 - **Edit needs a folder.** `--edit` and `--commit` are refused without
   `--cwd` (or `--follow` of a task that has one, which it inherits): an agent that may change
   files must be told where. The folder is stored with `~` expanded and
