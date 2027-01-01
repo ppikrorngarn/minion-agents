@@ -6,6 +6,8 @@ COOLDOWN_MIN = 30  # how long an agent is skipped after a quota or login error
 TRANSIENT_MIN = 2  # how long it is skipped after a passing error, such as "model at capacity"
 TRANSIENT_HITS = 3 # passing errors in one dispatch pass before an agent is treated as out of quota
 
+MAX_SECONDS = 3_000_000_000  # the longest claim or run, about 95 years: later than that is no date on some systems
+
 # What classify says about a failure text; not event kinds, though a limit is recorded as one.
 TRANSIENT = "transient"  # the service is busy: rest TRANSIENT_MIN and come back to it
 LIMIT_HIT = "limited"    # quota or login: rest COOLDOWN_MIN and leave the task for the next pass

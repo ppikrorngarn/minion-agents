@@ -1,6 +1,7 @@
 """Tasks and events: add, claim, note, beat, done, release, reopen, cancel, delete."""
 import contextlib
 import hashlib
+import math
 import os
 import secrets
 import shutil
@@ -184,6 +185,11 @@ def add(conn, title, body="", to=None, strict=False, cwd=None, by=ME, edit=False
         return _insert(conn, title, body, to, strict, cwd, by, edit, commit, follows, hold, fanout, model, after, until)
 
 
+def _check_ttl(ttl):
+    if not math.isfinite(ttl):  # SQLite keeps nan as NULL, and a claim without an end cannot be shown
+        raise ValueError(f"ttl must be a number of seconds, not {ttl!r}")
+
+
 def claim(conn, task_id, agent, ttl=900, steal=False, task=None):
     """Take a task. Only one caller can win; an expired claim counts as free.
 
@@ -191,6 +197,7 @@ def claim(conn, task_id, agent, ttl=900, steal=False, task=None):
     is put on hold instead (see approvals.py). `task` is the row the caller will act on, when it read one
     before: the approval must cover that text, whatever the board says by now.
     """
+    _check_ttl(ttl)
     t, token = now(), secrets.token_hex(8)
     with tx(conn):
         task = task or get(conn, task_id)
@@ -243,6 +250,7 @@ def _owned(conn, task_id, agent, sets, params, kind, text, token=None):
 
 
 def beat(conn, task_id, agent, ttl=900, token=None):
+    _check_ttl(ttl)
     until = now() + ttl
     ok = _owned(conn, task_id, agent, "claim_expires = ?", (until,), BEAT, f"for {ttl:g}s", token)
     if ok:
