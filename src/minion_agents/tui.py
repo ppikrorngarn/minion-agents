@@ -29,7 +29,7 @@ from .db import APPROVED, BEAT, BLOCKED, CANCELLED, CLAIMED, COMMIT, CREATED, DO
     NOTE, REOPENED, RELEASED, RUN, SESSION, get
 from .dispatcher import RUN_VAR, self_command
 from .forms import add_from_answers
-from .routing import is_up, set_down, set_up
+from .routing import MAX_REST_MIN, is_up, set_down, set_up
 from .view import CHIP_ORDER, agent_status, ago, board_view, event_text, holder_of, latest_events, level_of, row_cells, \
     approved_text, stamp, waiting_text
 
@@ -173,8 +173,8 @@ class PauseScreen(ModalScreen):
                 minutes = float(raw)
             except ValueError:
                 minutes = 0.0
-            if not math.isfinite(minutes) or not 0 < minutes <= 100000:
-                self.notify("minutes must be a number above 0, up to 100000", severity="error")
+            if not math.isfinite(minutes) or not 0 < minutes <= MAX_REST_MIN:
+                self.notify(f"minutes must be a number above 0, up to {MAX_REST_MIN}", severity="error")
                 return  # stay on the form so the value can be fixed
             self.dismiss((name, minutes))
 
