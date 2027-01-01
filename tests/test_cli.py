@@ -456,7 +456,7 @@ class CliCommandsTest(Base):
         t = board.add(self.conn, "by hand")
         held = board.add(self.conn, "held by alpha")
         token = board.claim(self.conn, held, "alpha")
-        for ttl in ("nan", "inf", "0", "-5"):
+        for ttl in ("nan", "inf", "0", "-5", "1e19"):  # 1e19 is no date, so the approval of an edit task could not hold it
             for command in (["claim", t], ["next"], ["beat", held, "--token", token]):
                 err = io.StringIO()
                 with self.subTest(ttl=ttl, command=command[0]), self.assertRaises(SystemExit) as stop, \

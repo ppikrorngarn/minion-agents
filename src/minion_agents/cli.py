@@ -17,7 +17,7 @@ from .board import ME, add, approve, beat, cancel, check_new_task, checks_of, cl
 from .config import ConfigError, load_config
 from .db import connect, get
 from .dispatcher import CHECK_EVERY, RUN_VAR, dispatch
-from .limits import COOLDOWN_MIN
+from .limits import COOLDOWN_MIN, MAX_SECONDS
 from .manage import add_agent, edit_agents, open_tasks, presets, remove_agent
 from .routing import agent_row, is_up, set_down, set_up
 from .setup import doctor, init
@@ -195,8 +195,8 @@ def check_args(a, p):
         p.error("--jobs must be 1 or more")
     if a.cmd == "dispatch" and a.loop is not None and not 0 < a.loop < float("inf"):
         p.error("--loop must be a number of seconds above 0")
-    if a.cmd in ("claim", "next", "beat") and not 0 < a.ttl < float("inf"):
-        p.error("--ttl must be a number of seconds above 0")  # the board cannot keep nan, and inf never runs out
+    if a.cmd in ("claim", "next", "beat") and not 0 < a.ttl <= MAX_SECONDS:  # nan and inf are no end at all
+        p.error(f"--ttl must be a number of seconds above 0, up to {MAX_SECONDS}")
     if a.cmd == "add":
         a.to = list(dict.fromkeys(a.to or []))
         if len(a.to) > 1 and a.follow:

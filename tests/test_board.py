@@ -37,6 +37,16 @@ class BoardTest(Base):
         self.assertEqual((task["status"], task["result"]), ("done", "report is in docs/report.md"))
         self.assertEqual([k for _, k in self.kinds(t)], ["created", "claimed", "note", "beat", "done"])
 
+    def test_a_claim_needs_an_end(self):
+        t = board.add(self.conn, "x")
+        for ttl in (float("nan"), float("inf")):
+            with self.subTest(ttl=ttl), self.assertRaises(ValueError):
+                board.claim(self.conn, t, "alpha", ttl=ttl)
+        token = board.claim(self.conn, t, "alpha")
+        with self.assertRaises(ValueError):
+            board.beat(self.conn, t, "alpha", ttl=float("nan"), token=token)
+        self.assertGreater(board.get(self.conn, t)["claim_expires"], 0)
+
     def test_second_claim_is_refused(self):
         t = board.add(self.conn, "one task")
         self.assertTrue(board.claim(self.conn, t, "alpha"))
