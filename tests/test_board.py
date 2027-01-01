@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
-from minion_agents import board, cli, db, forms, view
+from minion_agents import board, cli, db, forms, routing, view
 from tests.support import OK, Base
 
 
@@ -563,6 +563,37 @@ class NewBoardTest(Base):
         maker.execute("COMMIT")
         thread.join(30)
         self.assertEqual(opened, [db.SCHEMA_VERSION])  # not "database is locked"
+
+    def test_a_board_an_older_version_left_half_made_is_completed(self):
+        statements = [s for s in db.SCHEMA.split(";") if s.strip()]
+        for made in range(1, len(statements)):
+            path = Path(self.tmp.name) / f"half{made}.db"
+            old = sqlite3.connect(path)
+            for statement in statements[:made]:
+                old.execute(statement)
+            old.close()
+            with self.subTest(made=made):
+                conn = db.connect(path)
+                self.addCleanup(conn.close)
+                t = board.add(conn, "x")
+                routing.set_down(conn, "alpha", 5)
+                self.assertEqual([e["kind"] for e in conn.execute("SELECT kind FROM events WHERE task_id = ?", (t,))], ["created"])
+                self.assertFalse(routing.is_up(conn, "alpha"))
+
+    def test_a_board_an_older_version_begins_at_the_same_moment_is_completed(self):
+        path, real = Path(self.tmp.name) / "both.db", db.create
+
+        def create(conn):  # the older version makes its first table after this one found no board
+            old = sqlite3.connect(path)
+            old.execute(db.TASKS_TABLE)
+            old.close()
+            real(conn)
+
+        with mock.patch.object(db, "create", create):
+            conn = db.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+        self.assertIsNotNone(board.claim(conn, board.add(conn, "x"), "alpha"))
 
     def test_a_new_board_is_never_seen_half_made(self):
         path = Path(self.tmp.name) / "new.db"

@@ -147,8 +147,9 @@ def connect(path=None):
     try:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tasks'").fetchone():
             create(conn)
-        else:
-            migrate(conn, path)
+        # Also after create: an older version may have begun the same board just before, and create leaves that one alone.
+        migrate(conn, path)
+        complete(conn)
         conn.execute(EVENTS_INDEX)  # also on boards made before the index; IF NOT EXISTS makes it a no-op once built
         conn.execute("PRAGMA synchronous = NORMAL")
     except BaseException:
@@ -176,10 +177,26 @@ def create(conn, patience=5):
             time.sleep(0.05)
     with tx(conn):
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tasks'").fetchone():
-            for statement in SCHEMA.split(";"):
-                if statement.strip():
-                    conn.execute(statement)
+            make_tables(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def make_tables(conn):
+    """Make each table of the schema that is not there yet."""
+    for statement in SCHEMA.split(";"):
+        if statement.strip():
+            conn.execute(statement)
+
+
+def complete(conn):
+    """Add the tables an older version never got to, when it was stopped while it made the board.
+
+    It made them one at a time, tasks first. No migration adds events or agents, which every board has had.
+    """
+    found = conn.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('events', 'agents')")
+    if found.fetchone()[0] < 2:
+        with tx(conn):
+            make_tables(conn)
 
 
 def migrate(conn, path):
