@@ -191,6 +191,8 @@ def build_parser():
 
 def check_args(a, p):
     """Per-command argument checks, before anything touches the board."""
+    if a.cmd == "down" and not 0 < a.minutes < float("inf"):
+        p.error("--minutes must be a number above 0")  # a rest without an end cannot be shown; `up` ends one early
     if a.cmd == "dispatch" and a.jobs < 1:
         p.error("--jobs must be 1 or more")
     if a.cmd == "dispatch" and a.loop is not None and not 0 < a.loop < float("inf"):

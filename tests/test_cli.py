@@ -427,6 +427,22 @@ class DownUpTest(Base):
             cli.main(["down", "alpha", "--minutes", "5"])
         self.assertFalse(routing.is_up(self.conn, "alpha"))
 
+    def test_down_takes_minutes_the_board_can_show(self):
+        # `down alpha --minutes inf` was kept, and then status, agents and the UI ended with an OverflowError.
+        for minutes in ("inf", "nan", "0", "-5"):
+            err = io.StringIO()
+            with self.subTest(minutes=minutes), mock.patch.dict(os.environ, self.env), \
+                    self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(err):
+                cli.main(["down", "alpha", "--minutes", minutes])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("--minutes must be", err.getvalue())
+        self.assertTrue(routing.is_up(self.conn, "alpha"))
+        with mock.patch.dict(os.environ, self.env), contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["down", "alpha", "--minutes", "525600"])  # a year is fine
+            cli.main(["status"])
+            cli.main(["agents"])
+        self.assertIn("alpha", out.getvalue())
+
     def test_up_clears_a_rest_row_even_for_a_name_not_in_agents_json(self):
         routing.set_down(self.conn, "gone", 60, "removed from agents.json")
         with mock.patch.dict(os.environ, self.env):
