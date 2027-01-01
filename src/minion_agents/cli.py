@@ -195,6 +195,8 @@ def check_args(a, p):
         p.error("--jobs must be 1 or more")
     if a.cmd == "dispatch" and a.loop is not None and not 0 < a.loop < float("inf"):
         p.error("--loop must be a number of seconds above 0")
+    if a.cmd in ("claim", "next", "beat") and not 0 < a.ttl < float("inf"):
+        p.error("--ttl must be a number of seconds above 0")  # the board cannot keep nan, and inf never runs out
     if a.cmd == "add":
         a.to = list(dict.fromkeys(a.to or []))
         if len(a.to) > 1 and a.follow:
