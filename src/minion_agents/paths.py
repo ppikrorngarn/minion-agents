@@ -233,4 +233,6 @@ def make_absolute():
     """
     for var in VARIABLES + _platform_variables():
         if os.environ.get(var):
-            os.environ[var] = str(Path.cwd() / Path(os.environ[var]).expanduser())
+            path = Path(os.environ[var]).expanduser()
+            # A full path needs no current folder, which may be gone: an agent can remove the folder it works in.
+            os.environ[var] = str(path if path.is_absolute() else Path.cwd() / path)
