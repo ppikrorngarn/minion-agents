@@ -229,6 +229,13 @@ class PathsTest(unittest.TestCase):
             self.assertEqual(os.environ["MINION_AGENTS_HOME"], os.path.join(os.getcwd(), up))
             self.assertEqual(os.environ["MINION_AGENTS_DB"], whole)
 
+    def test_a_full_path_works_when_the_current_folder_is_gone(self):
+        with tempfile.TemporaryDirectory() as tmp, self.env(MINION_AGENTS_HOME=tmp), \
+                mock.patch.object(Path, "cwd", side_effect=FileNotFoundError), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["where"])
+        self.assertIn(tmp, out.getvalue())
+
     def test_relative_platform_folders_are_made_full_paths_too(self):
         for platform, var in (("linux", "XDG_DATA_HOME"), ("win32", "LOCALAPPDATA")):
             with self.subTest(platform=platform), self.env(**{var: "data"}), mock.patch.object(sys, "platform", platform):
