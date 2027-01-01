@@ -377,6 +377,28 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertTrue(routing.is_up(self.conn, "alpha"))
 
+    async def test_the_add_and_pause_forms_list_an_agent_name_with_brackets(self):
+        # A str in a Select is read as markup: the list of agents would end the whole UI at x[/].
+        for name in ("bot[dev]", "x[/]"):
+            manage.add_agent(name, cmd="bot run")
+        app = self.app()
+        async with app.run_test(size=(120, 50)) as pilot:
+            await pilot.pause()
+            for key, field in (("a", "#to"), ("p", "#agent")):
+                await pilot.press(key)
+                await pilot.pause()
+                agents = app.screen.query_one(field)
+                agents.expanded = True  # the list of agents is drawn
+                await pilot.pause()
+                shown = [str(label) for label, _ in agents._options]
+                self.assertTrue(any(label.startswith("bot[dev]") for label in shown), shown)
+                agents.value = "x[/]"  # and the chosen one is drawn in the field
+                await pilot.pause()
+                self.assertEqual(agents.value, "x[/]")
+                await pilot.press("escape", "escape")  # the list, then the form
+                await until(pilot, lambda: len(app.screen_stack) == 1)
+            self.assertEqual(len(app.screen_stack), 1)  # the UI is still up
+
     async def test_pause_refuses_a_bad_minutes_value_with_a_toast(self):
         app = self.app()
         toasts = []

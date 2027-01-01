@@ -70,7 +70,8 @@ class AddScreen(ModalScreen):
             yield Input(id="title", placeholder="what should the agent do?", compact=True)
             if not self.follows:
                 yield Label("Agent")
-                yield Select([("anyone", "")] + [(name, name) for name in self.agents], value="", allow_blank=False,
+                # Text, not str: a name is free text, and a str would be read as markup ([dev] hidden, [/] a crash).
+                yield Select([("anyone", "")] + [(Text(name), name) for name in self.agents], value="", allow_blank=False,
                              compact=True, id="to")
             yield Checkbox("Only that agent (never reroute)" if not self.follows else "Only the same agent",
                            value=bool(self.follows), compact=True, id="strict")
@@ -150,7 +151,7 @@ class PauseScreen(ModalScreen):
         self.conn, self.agents = conn, agents
 
     def compose(self) -> ComposeResult:
-        options = [(f"{name} ({'up' if is_up(self.conn, name) else 'resting'})", name) for name in self.agents]
+        options = [(Text(f"{name} ({'up' if is_up(self.conn, name) else 'resting'})"), name) for name in self.agents]
         with Vertical(id="pause"):
             yield Label("Agent")
             yield Select(options, allow_blank=False, id="agent")
