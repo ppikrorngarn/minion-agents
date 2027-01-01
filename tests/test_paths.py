@@ -1,6 +1,7 @@
 """Where files go, and how to point minion-agents elsewhere."""
 import contextlib
 import io
+import json
 import os
 import sqlite3
 import sys
@@ -193,6 +194,31 @@ class PathsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, self.env(), contextlib.redirect_stdout(out):
             cli.main(["--home", tmp, "where"])
         self.assertEqual(out.getvalue().count(tmp), 3)
+
+    def test_a_relative_home_is_the_same_board_for_an_agent_started_elsewhere(self):
+        # The agent inherits the variable and starts in the task's folder, where "home" would be another folder.
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        with tempfile.TemporaryDirectory() as tmp, self.env(), contextlib.redirect_stdout(io.StringIO()):
+            os.chdir(tmp)  # a real change of folder: on Windows abspath does not go through os.getcwd
+            home, work = Path(tmp) / "home", Path(tmp) / "work"
+            home.mkdir(), work.mkdir()
+            show = [sys.executable, "-c", "import os; print(os.environ['MINION_AGENTS_HOME'])"]
+            (home / "agents.json").write_text(json.dumps({"alpha": {"cmd": show}}))
+            cli.main(["--home", "home", "add", "where is the board", "--cwd", str(work)])
+            with mock.patch("signal.signal"):
+                cli.main(["--home", "home", "dispatch"])
+            conn = db.connect(home / "board.db")
+            seen = conn.execute("SELECT result FROM tasks").fetchone()["result"]
+            conn.close()
+            os.chdir(here)  # Windows cannot remove the folder a process is in
+        self.assertTrue(os.path.isabs(seen), seen)
+        self.assertEqual(Path(seen).name, "home")
+        with self.env(MINION_AGENTS_DB="rel/board.db", MINION_AGENTS_LOG=os.path.join("~", "x.log")):
+            paths.make_absolute()
+            self.assertEqual(os.environ["MINION_AGENTS_DB"], os.path.join(here, "rel", "board.db"))
+            self.assertEqual(os.environ["MINION_AGENTS_LOG"], os.path.join(os.path.expanduser("~"), "x.log"))
+            self.assertNotIn("MINION_AGENTS_HOME", os.environ)
 
     def test_the_app_starts_itself_the_right_way(self):
         self.assertEqual(dispatcher.self_command(), [sys.executable, "-m", "minion_agents"])

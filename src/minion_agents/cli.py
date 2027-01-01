@@ -254,6 +254,7 @@ def main(argv=None):
         prepare_brief(a, p)
     if a.home:
         os.environ["MINION_AGENTS_HOME"] = a.home
+    paths.make_absolute()  # before anything is started: an agent runs in another folder and inherits these
     if paths.former_variables():
         sys.exit(f"refused: rename {', '.join(paths.former_variables())} to start with MINION_AGENTS_; "
                  f"names from the tool's former name ({paths.FORMER_APP}) are no longer read")
