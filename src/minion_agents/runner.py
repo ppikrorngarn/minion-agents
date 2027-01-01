@@ -342,6 +342,7 @@ GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
 # The paths given to `add` and `commit` are file names, whatever they look like: a new file named [ab].txt is
 # not a pattern that also takes a.txt, which had changes before the run.
 GIT_ENV = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "1"}
+GIT_PATTERNS = {"GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"}  # git refuses these beside LITERAL
 GIT_TIMEOUT = 30  # these run on the dispatcher's main thread, so a stuck git must not hold up the whole pass
 
 
@@ -350,7 +351,7 @@ def git(cwd, *args):
     cmd = ["git", "-C", str(cwd), *GIT_SAFE, *args]
     try:
         return subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT,
-                              env={**os.environ, **GIT_ENV})
+                              env={**{k: v for k, v in os.environ.items() if k not in GIT_PATTERNS}, **GIT_ENV})
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 1, "", f"timed out after {GIT_TIMEOUT}s")
     except OSError as err:

@@ -285,6 +285,12 @@ class CommitTest(Base):
         self.assertEqual(self.committed_files(), ["[mn]otes.txt"])
         self.assertIn(" M notes.txt", runner.git(self.repo, "status", "--porcelain").stdout)
 
+    def test_a_commit_works_with_git_pattern_variables_set(self):
+        board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), commit=True)
+        with mock.patch.dict(os.environ, {"GIT_ICASE_PATHSPECS": "1", "GIT_GLOB_PATHSPECS": "1"}):
+            self.dispatch({"alpha": EDITOR})
+        self.assertEqual(self.committed_files(), ["a.txt", "b.txt", "c.txt"])
+
     def test_edit_without_commit_leaves_changes_uncommitted(self):
         board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), edit=True)
         self.dispatch({"alpha": EDITOR})
