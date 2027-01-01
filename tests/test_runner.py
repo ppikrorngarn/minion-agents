@@ -85,6 +85,16 @@ class TraceTest(Base):
         self.assertIn("outcome: timed out after 1s", trace)
         self.assertIn("--- stdout ---\npartial", trace)  # what it printed before time ran out is kept
 
+    def test_json_that_is_not_an_object_is_a_failed_run_with_its_trace(self):
+        # A program may print a list of messages, or an error as a bare string, where an object with the key was expected.
+        listing = {"cmd": [PY, "-c", "print('[\"You have hit your usage limit\"]')"], "reply": "json:result"}
+        t = board.add(self.conn, "list", to="alpha", strict=True)
+        self.dispatch({"alpha": listing, "beta": OK})
+        (line,) = self.run_event(t)
+        self.assertIn("exit=0", line)
+        self.assertIn("outcome: empty reply", (self.runs_dir() / t / "1-alpha.log").read_text())
+        self.assertIn(("alpha", "limited"), self.kinds(t))  # the limit check still reads what the program printed
+
     def test_usage_figures_from_the_output(self):
         agent = {"cmd": [PY, "-c", "import json; print(json.dumps(dict(result='hi', total_cost_usd=0.0312, num_turns=7)))"],
                  "reply": "json:result",
