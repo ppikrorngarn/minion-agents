@@ -210,6 +210,20 @@ def inside(path, root):
     return True
 
 
+VARIABLES = ("MINION_AGENTS_HOME", "MINION_AGENTS_DB", "MINION_AGENTS_AGENTS", "MINION_AGENTS_LOG")
+
+
 def is_sandboxed():
     """True when any of the variables above moved a file away from the platform default."""
-    return any(os.environ.get(v) for v in ("MINION_AGENTS_HOME", "MINION_AGENTS_DB", "MINION_AGENTS_AGENTS", "MINION_AGENTS_LOG"))
+    return any(os.environ.get(v) for v in VARIABLES)
+
+
+def make_absolute():
+    """Rewrite each of the variables above that is set as a full path.
+
+    Every program this one starts inherits them: an agent, a check, a hook, the UI's dispatcher. An agent
+    starts in its task's folder, where a relative path would name another board, made empty on first use.
+    """
+    for var in VARIABLES:
+        if os.environ.get(var):
+            os.environ[var] = os.path.abspath(os.path.expanduser(os.environ[var]))
