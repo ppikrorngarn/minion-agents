@@ -495,6 +495,18 @@ class CliCommandsTest(Base):
         self.assertIn("by hand", self.cli("list"))
         self.assertIn("held by alpha", self.cli("status"))
 
+    def test_a_run_time_must_be_one_python_can_wait_for(self):
+        # With 0, or with more than 24.8 days, every run failed and the tasks were blocked.
+        t = board.add(self.conn, "x")
+        for seconds in ("0", "-5", "2000001", "10000000000000000000"):
+            err = io.StringIO()
+            with self.subTest(seconds=seconds), self.assertRaises(SystemExit) as stop, \
+                    contextlib.redirect_stderr(err), mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}):
+                cli.main(["dispatch", "--timeout", seconds])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("--timeout must be", err.getvalue())
+        self.assertEqual(self.status(t), "ready")
+
     def test_claim_note_beat_done_with_a_token(self):
         t = board.add(self.conn, "by hand")
         out = self.cli("claim", t, "--as", "alpha")

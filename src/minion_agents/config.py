@@ -12,7 +12,7 @@ from collections import namedtuple
 
 from . import paths
 from .agents import HOOK_FIELDS, HOOKS, expand, hooks_of, roots_of, uses_model
-from .limits import MAX_SECONDS
+from .limits import MAX_RUN_SECONDS
 
 KNOWN_FIELDS = {"prompt", "cwd", "out", "board", "session", "model"}
 COMMAND_KEYS = ("cmd", "cmd_edit", "cmd_resume", "cmd_edit_resume")
@@ -143,8 +143,8 @@ def agent_problems(name, spec):
         found.append(f"{name}: cwd and needs_cwd do not go together; with a usual folder the agent never lacks one")
     timeout = spec.get("timeout")
     if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
-                                or not 0 < timeout <= MAX_SECONDS):  # json reads NaN and Infinity as numbers
-        found.append(f"{name}: timeout must be a number of seconds above 0, up to {MAX_SECONDS}, not {timeout!r}")
+                                or not 0 < timeout <= MAX_RUN_SECONDS):  # json reads NaN and Infinity as numbers
+        found.append(f"{name}: timeout must be a number of seconds above 0, up to {MAX_RUN_SECONDS}, not {timeout!r}")
     if spec.get("session"):
         try:
             if re.compile(spec["session"]).groups < 1:

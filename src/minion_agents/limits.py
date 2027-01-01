@@ -6,7 +6,9 @@ COOLDOWN_MIN = 30  # how long an agent is skipped after a quota or login error
 TRANSIENT_MIN = 2  # how long it is skipped after a passing error, such as "model at capacity"
 TRANSIENT_HITS = 3 # passing errors in one dispatch pass before an agent is treated as out of quota
 
-MAX_SECONDS = 3_000_000_000  # the longest claim or run, about 95 years: later than that is no date on some systems
+MAX_SECONDS = 3_000_000_000  # the longest claim, about 95 years: later than that is no date on some systems
+
+MAX_RUN_SECONDS = 2_000_000  # the longest run, about 23 days: on macOS and Linux, Python cannot wait for a program longer than 24.8
 
 # What classify says about a failure text; not event kinds, though a limit is recorded as one.
 TRANSIENT = "transient"  # the service is busy: rest TRANSIENT_MIN and come back to it

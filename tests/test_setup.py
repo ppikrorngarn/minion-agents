@@ -168,7 +168,7 @@ class DoctorTest(unittest.TestCase):
         ok = {"a": {"cmd": [PY, "{prompt}"], "timeout": 1800}}
         self.assertEqual(self.errors(ok), [])
         self.assertIn(("ok", "a: read only, parallel 1, timeout 1800s"), self.levels(ok))
-        for bad in ("1800", 0, -5, True, float("nan"), float("inf"), 1e19):
+        for bad in ("1800", 0, -5, True, float("nan"), float("inf"), 1e19, 2_000_001):
             with self.subTest(timeout=bad):
                 errors = self.errors({"a": {"cmd": [PY, "{prompt}"], "timeout": bad}})
                 self.assertEqual(len(errors), 1)

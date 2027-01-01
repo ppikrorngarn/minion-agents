@@ -543,7 +543,8 @@ Optional keys:
 - `usage`: `{label: pattern}`; see "What a run printed".
 - `model`: the model this agent runs when a task names none. Required when a
   command uses `{model}`; see "Choosing the model per task".
-- `timeout`: seconds one run of this agent may take. It replaces
+- `timeout`: seconds one run of this agent may take, up to 2000000 (about 23
+  days, as for `dispatch --timeout`). It replaces
   `dispatch --timeout` for this agent, and the claim lasts a minute longer
   than it. Give a slow agent its own, for example `"timeout": 1800`,
   instead of raising the default for everyone.
