@@ -451,6 +451,23 @@ class CliCommandsTest(Base):
             cli.main(list(args))
         return str(stop.exception)
 
+    def test_a_claim_time_must_be_a_number_of_seconds_above_0(self):
+        # SQLite keeps nan as NULL, and a running task without a claim time ends list, status and the UI for everyone.
+        t = board.add(self.conn, "by hand")
+        held = board.add(self.conn, "held by alpha")
+        token = board.claim(self.conn, held, "alpha")
+        for ttl in ("nan", "inf", "0", "-5"):
+            for command in (["claim", t], ["next"], ["beat", held, "--token", token]):
+                err = io.StringIO()
+                with self.subTest(ttl=ttl, command=command[0]), self.assertRaises(SystemExit) as stop, \
+                        contextlib.redirect_stderr(err), mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}):
+                    cli.main([*command, "--as", "alpha", "--ttl", ttl])
+                self.assertEqual(stop.exception.code, 2)
+                self.assertIn("--ttl must be", err.getvalue())
+        self.assertEqual(self.status(t), "ready")
+        self.assertIn("by hand", self.cli("list"))
+        self.assertIn("held by alpha", self.cli("status"))
+
     def test_claim_note_beat_done_with_a_token(self):
         t = board.add(self.conn, "by hand")
         out = self.cli("claim", t, "--as", "alpha")
