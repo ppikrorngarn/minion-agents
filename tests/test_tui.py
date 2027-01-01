@@ -401,11 +401,11 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
                 agents = app.screen.query_one(field)
                 agents.expanded = True  # the list of agents is drawn
                 await pilot.pause()
-                shown = [str(label) for label, _ in agents._options]
-                self.assertTrue(any(label.startswith("bot[dev]") for label in shown), shown)
-                agents.value = "x[/]"  # and the chosen one is drawn in the field
-                await pilot.pause()
-                self.assertEqual(agents.value, "x[/]")
+                for name in ("bot[dev]", "x[/]"):  # and the chosen one is drawn in the field
+                    agents.value = name
+                    await pilot.pause()
+                    drawn = str(agents.query_one("SelectCurrent Static#label").render())
+                    self.assertTrue(drawn.startswith(name), drawn)
                 await pilot.press("escape", "escape")  # the list, then the form
                 await until(pilot, lambda: len(app.screen_stack) == 1)
             self.assertEqual(len(app.screen_stack), 1)  # the UI is still up
