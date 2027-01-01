@@ -820,6 +820,17 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
             shown = "\n".join(str(toast.render()) for toast in app.screen.query("Toast"))
             self.assertIn("close the [/] tag [odd]", shown)
             self.assertIn("x[/] paused [dev]", shown)
+            # The same for a task that blocks and for one whose agent has gone quiet.
+            blocked, quiet = board.add(self.conn, "stuck [/] [here]"), board.add(self.conn, "left alone")
+            board.claim(self.conn, quiet, "x[/]")
+            app.refresh_board()
+            self.conn.execute("UPDATE tasks SET status = 'blocked' WHERE id = ?", (blocked,))
+            self.conn.execute("UPDATE events SET at = at - 7200 WHERE task_id = ?", (quiet,))
+            app.refresh_board()
+            await until(pilot, lambda: len(app.screen.query("Toast")) == 4)
+            shown = "\n".join(str(toast.render()) for toast in app.screen.query("Toast"))
+            self.assertIn("stuck [/] [here]", shown)
+            self.assertIn("(x[/]) has said nothing", shown)
 
     async def test_layout_follows_the_width(self):
         app = self.app()
