@@ -146,9 +146,7 @@ def connect(path=None):
     conn.row_factory = sqlite3.Row
     try:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tasks'").fetchone():
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.executescript(SCHEMA)
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            create(conn)
         else:
             migrate(conn, path)
         conn.execute(EVENTS_INDEX)  # also on boards made before the index; IF NOT EXISTS makes it a no-op once built
@@ -157,6 +155,31 @@ def connect(path=None):
         conn.close()  # a failed open must not keep the file: Windows cannot move or delete an open board
         raise
     return conn
+
+
+def create(conn, patience=5):
+    """Make the tables of a new board, all of them or none, also when several programs open it at the same moment.
+
+    The tables and the version are written in one transaction. The openers take turns for it, and the one that
+    waited finds the board made. Done one statement at a time, another opener could find the tasks table
+    without the rest, take the board for an old one and fail. SQLite does not wait for a lock when it
+    switches to WAL, so that is tried again for `patience` seconds, as long as any other lock is waited for.
+    """
+    give_up = time.monotonic() + patience
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            break
+        except sqlite3.OperationalError as err:
+            if "locked" not in str(err) or time.monotonic() > give_up:
+                raise
+            time.sleep(0.05)
+    with tx(conn):
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tasks'").fetchone():
+            for statement in SCHEMA.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
 def migrate(conn, path):
