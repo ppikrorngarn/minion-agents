@@ -40,12 +40,14 @@ class BoardTest(Base):
 
     def test_a_claim_needs_an_end(self):
         t = board.add(self.conn, "x")
-        for ttl in (float("nan"), float("inf")):
+        for ttl in (float("nan"), float("inf"), 0, -5, 1e19):
             with self.subTest(ttl=ttl), self.assertRaises(ValueError):
                 board.claim(self.conn, t, "alpha", ttl=ttl)
         token = board.claim(self.conn, t, "alpha")
         with self.assertRaises(ValueError):
             board.beat(self.conn, t, "alpha", ttl=float("nan"), token=token)
+        with self.assertRaises(ValueError):
+            board.beat(self.conn, t, "alpha", ttl=-5, token=token)
         self.assertGreater(board.get(self.conn, t)["claim_expires"], 0)
 
     def test_second_claim_is_refused(self):
