@@ -208,8 +208,9 @@ def read_reply(mode, proc, out, session_re=None):
             data = json.loads(proc.stdout)
             if not isinstance(data, dict):  # a list or a bare string has no key to look under
                 raise ValueError("not a JSON object")
-            reply, ok = str(data.get(mode[5:], "")).strip(), ok and not data.get("is_error")
-        except ValueError:
+            value = data.get(mode[5:])
+            reply, ok = "" if value is None else str(value).strip(), ok and not data.get("is_error")
+        except (ValueError, RecursionError):  # RecursionError: nested too deep to read
             ok = False
     return ok, reply
 

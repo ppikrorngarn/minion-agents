@@ -95,6 +95,20 @@ class TraceTest(Base):
         self.assertIn("outcome: empty reply", (self.runs_dir() / t / "1-alpha.log").read_text())
         self.assertIn(("alpha", "limited"), self.kinds(t))  # the limit check still reads what the program printed
 
+    def test_a_null_reply_is_an_empty_reply(self):
+        agent = {"cmd": [PY, "-c", "import json; print(json.dumps(dict(result=None)))"], "reply": "json:result"}
+        t = board.add(self.conn, "null", to="alpha", strict=True)
+        self.dispatch({"alpha": agent})
+        self.assertIn("outcome: empty reply", (self.runs_dir() / t / "1-alpha.log").read_text())
+        self.assertNotIn(("alpha", "done"), self.kinds(t))
+
+    def test_json_nested_too_deep_is_a_failed_run_with_its_trace(self):
+        agent = {"cmd": [PY, "-c", "print('[' * 200000)"], "reply": "json:result"}
+        t = board.add(self.conn, "deep", to="alpha", strict=True)
+        self.dispatch({"alpha": agent})
+        self.assertIn("exit=0", self.run_event(t)[0])
+        self.assertIn("outcome: empty reply", (self.runs_dir() / t / "1-alpha.log").read_text())
+
     def test_usage_figures_from_the_output(self):
         agent = {"cmd": [PY, "-c", "import json; print(json.dumps(dict(result='hi', total_cost_usd=0.0312, num_turns=7)))"],
                  "reply": "json:result",
