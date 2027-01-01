@@ -346,11 +346,11 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
                             f"run dispatch again later, or use --loop")
                         continue
                     p.pending.remove(task_id)
+                    if dry_run:  # says what a pass would do, and changes nothing: no block, no hook
+                        say(f"{task_id} would go to {agent}" if agent else f"{task_id} would be {why}")
+                        continue
                     if not agent:
                         p.block(task, why)
-                        continue
-                    if dry_run:
-                        say(f"{task_id} would go to {agent}")
                         continue
                     if p.start(task, agent):
                         busy[agent] += 1
