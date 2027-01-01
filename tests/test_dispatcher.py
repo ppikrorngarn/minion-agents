@@ -308,6 +308,21 @@ class DispatchTest(Base):
         self.assertFalse(any("blocked" in line for line in said), said)
 
 
+    def test_a_dry_run_blocks_nothing_and_runs_no_hook(self):
+        hook_path = Path(self.tmp.name) / "blocked.log"
+        hook = [PY, "-c", "import sys; open(sys.argv[1], 'a').write('fired')", str(hook_path)]
+        t = board.add(self.conn, "fix the code", edit=True, cwd=self.tmp.name)
+        free = board.add(self.conn, "look at the code")
+        said = []
+        dispatcher.dispatch(self.conn, agents={"alpha": OK}, timeout=30, say=said.append, hooks={"blocked": hook},
+                            dry_run=True)
+        self.assertEqual(said, [f"{t} would be blocked: no agent that may take this has a command for edit tasks",
+                                f"{free} would go to alpha"])
+        self.assertEqual((self.status(t), self.status(free)), ("ready", "ready"))
+        self.assertEqual(self.kinds(t), [("human", "created")])
+        self.assertFalse(hook_path.exists())
+        self.assertIsNotNone(board.claim(self.conn, t, "human"))  # its approval is still there
+
 class LimitTextTest(unittest.TestCase):
     """LIMIT_RE against text real agent CLIs print. Product names and URLs are replaced."""
 
