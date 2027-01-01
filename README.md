@@ -93,7 +93,7 @@ terminal narrower than 110 columns the detail pane moves under the list.
 | o | Reopen the selected task |
 | D (Shift+d) | Delete the selected task for good, with its events and run logs, after you type `yes`; a running task is left alone |
 | d | Start a dispatcher pass in the background (asks for `--jobs`); output goes to the dispatch log |
-| p | Pause an agent for some minutes, or resume it (a form with Pause and Resume buttons); a minutes value that is not a number above 0 is refused with a toast |
+| p | Pause an agent for some minutes, or resume it (a form with Pause and Resume buttons); a minutes value that is not a number above 0, up to 100000, is refused with a toast |
 | A (Shift+a) | The agents in `agents.json`: `a` adds one (from a preset or a command of your own, with its folder rule), `r` removes the highlighted one after you type `yes` and says how many open tasks were for it, `e` opens the file in your editor and runs `doctor` when you close it |
 | t | Switch between open tasks plus the last hour, and every task |
 | Ctrl+P | Command palette, including themes. The theme and the `t` choice are remembered in `ui.json` next to `agents.json` |
@@ -163,7 +163,8 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   since 2026 (so IDs sort by creation time) and four random ones. Two IDs
   can only match within the same second; `add` then draws again.
 - **Claims.** Only one agent can claim a task. A claim expires after its
-  time limit (15 minutes unless you pass `--ttl`). An expired claim counts as
+  time limit (15 minutes unless you pass `--ttl SECONDS`, which takes a number
+  above 0, up to 3000000000). An expired claim counts as
   free, so the work of an agent that died can be taken by another.
   Every claim gets its own token. If a claim expires and is taken again,
   even under the same name, the old holder's token no longer works, so it
@@ -281,6 +282,8 @@ that matched. `minion-agents up NAME` and `minion-agents down NAME` change that 
 `down` takes only an agent in `agents.json`, so a typo is refused instead of resting
 a name nobody starts; `up` also takes a name with a rest row on the board, so a row
 left by an agent removed from `agents.json` (or an old typo) can be cleared.
+`down --minutes` takes a number above 0, up to 100000 (about 69 days), and is 30
+unless you pass it.
 
 ### Commits for `--commit` tasks
 
