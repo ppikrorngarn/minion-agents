@@ -336,7 +336,9 @@ def run_hook(command, task, agent, kind, text):
 GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
             "-c", "gc.auto=0", "-c", "maintenance.auto=false"]  # a commit may start a cleanup, which has hooks too
 # Nothing here needs another repository, but git fetches an object it misses, with a program the config may name.
-GIT_ENV = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}
+# The paths given to `add` and `commit` are file names, whatever they look like: a new file named [ab].txt is
+# not a pattern that also takes a.txt, which had changes before the run.
+GIT_ENV = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "1"}
 GIT_TIMEOUT = 30  # these run on the dispatcher's main thread, so a stuck git must not hold up the whole pass
 
 

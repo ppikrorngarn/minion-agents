@@ -253,6 +253,14 @@ class CommitTest(Base):
         self.assertEqual(self.git("log", "-1", "--format=%s"), "Write a.txt")
         self.assertEqual(self.committed_files(), ["a.txt"])
 
+    def test_a_new_file_named_like_a_pattern_commits_only_itself(self):
+        # git reads [mn]otes.txt as a pattern unless told not to, and it also matches notes.txt, changed before the task.
+        agent = {"cmd_edit": [PY, "-c", "open('[mn]otes.txt', 'w').write('x'); print('done')"], "cmd": OK["cmd"]}
+        board.add(self.conn, "Write one file", to="alpha", cwd=str(self.repo), commit=True)
+        self.dispatch({"alpha": agent})
+        self.assertEqual(self.committed_files(), ["[mn]otes.txt"])
+        self.assertIn(" M notes.txt", runner.git(self.repo, "status", "--porcelain").stdout)
+
     def test_edit_without_commit_leaves_changes_uncommitted(self):
         board.add(self.conn, "edit files", to="alpha", cwd=str(self.repo), edit=True)
         self.dispatch({"alpha": EDITOR})
