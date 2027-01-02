@@ -285,6 +285,53 @@ class DispatchTest(Base):
         failure = [e["text"] for e in self.conn.execute("SELECT text FROM events WHERE task_id = ? AND kind = 'failed'", (t,))][0]
         self.assertEqual(failure, "noise\nsegfault in tool")
 
+    def failing(self, script):
+        """Run a task on an agent that runs `script`, and return (its task, the text of the failure)."""
+        t = board.add(self.conn, "x", to="alpha")
+        self.dispatch({"alpha": {"cmd": [PY, "-c", script]}, "beta": OK})
+        row = self.conn.execute("SELECT text FROM events WHERE task_id = ? AND agent = 'alpha' AND kind IN "
+                                "('failed', 'limited')", (t,)).fetchone()
+        return t, row["text"]
+
+    def test_work_that_talks_about_limits_does_not_rest_the_agent(self):
+        t, _ = self.failing("import sys; print('the quota check is at login.py:429\\none\\ntwo\\nthree'); "
+                            "sys.exit('segfault in tool')")
+        self.assertIn(("alpha", "failed"), self.kinds(t))
+        self.assertTrue(routing.is_up(self.conn, "alpha"))
+
+    def test_a_killed_run_is_never_a_limit(self):
+        t, _ = self.failing("import sys; print('looking at the rate limit code'); sys.exit(143)")  # as a shell says it
+        self.assertIn(("alpha", "failed"), self.kinds(t))
+        self.assertEqual(limits.limit_text("usage limit", "", -15), "")  # as Python says it
+        self.assertTrue(routing.is_up(self.conn, "alpha"))
+
+    def test_one_long_line_of_json_is_mostly_work(self):
+        work = '{"type": "item", "out": "the quota check in billing.py ' + "x" * 3000 + '"}'
+        self.assertIsNone(limits.classify(limits.limit_text("", work + '\n{"type": "failed", "error": "segfault"}', 1)))
+
+    def test_a_limit_above_a_stack_trace_or_closing_brackets_still_counts(self):
+        trace = "Error: 429 quota exceeded\n" + "".join(f"    at step{n} (/app/main.js:{n}:7)\n" for n in range(8))
+        nested = '{\n  "error": {\n    "message": "Quota exceeded",\n    "details": []\n  }\n}\n'
+        for text in (trace, nested, "at capacity"):
+            with self.subTest(text[:20]):
+                self.assertIsNotNone(limits.classify(limits.limit_text(text, "", 1)))
+
+    def test_a_system_too_busy_to_start_the_agent_is_not_the_tasks_fault(self):
+        t = board.add(self.conn, "x", to="alpha")
+        with mock.patch("subprocess.Popen", side_effect=BlockingIOError(35, "Resource temporarily unavailable")), \
+                mock.patch.object(dispatcher, "TRANSIENT_HITS", 1):
+            self.dispatch({"alpha": OK})
+        self.assertIn(("alpha", "limited"), self.kinds(t))
+        self.assertNotIn(("alpha", "failed"), self.kinds(t))
+
+    def test_a_long_reply_does_not_hide_the_error(self):
+        t, text = self.failing("import sys; print('word ' * 2000); sys.exit('HTTP 401: Invalid API key.')")
+        self.assertIn("HTTP 401: Invalid API key.", text)
+        self.assertIn("word word", text)
+        self.assertLessEqual(len(text), 2001)
+        self.assertIn(("alpha", "limited"), self.kinds(t))
+        self.assertEqual(routing.agent_row(self.conn, "alpha")["reason"], "HTTP 401: Invalid API key.")
+
     def test_blocked_event_and_hook_skip_a_task_claimed_by_hand(self):
         # The block UPDATE is guarded by CLAIMABLE. A person takes the task between the pass looking
         # at it and the write, so no row changes: it stays running, with no blocked event, line or hook.
@@ -362,6 +409,7 @@ class LimitTextTest(unittest.TestCase):
         "Billing or credits exhausted: HTTP 402: Insufficient available credits for this inference request.",
         "HTTP 401: Your API key is invalid, blocked or out of funds.",
         "HTTP 401: Invalid API key.",
+        "Error: Provider request failed with HTTP 401 (POST https://example.com/v1/messages)",
     ]
 
     # Ordinary failures: these count against the task.

@@ -13,6 +13,7 @@ from pathlib import Path
 from . import paths
 from .board import last_session, notes_for_prompt
 from .db import get
+from .limits import limit_text
 from .routing import command_for
 
 def build_prompt(conn, task, agent, cwd, resuming=False):
@@ -223,10 +224,17 @@ def find_session(session_re, proc):
     return match.group(1) if match else None
 
 
+def both_ends(first, second, size=2000):
+    """The end of both texts in about `size` characters, so that a long one does not push the other out."""
+    first = first[-max(size // 2, size - len(second)):]
+    return "\n".join(part for part in (first, second[-(size - len(first)):]) if part)
+
+
 def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=None, trace=None, usage=None,
               env=None, model=None):
-    """Start one agent and wait. Returns (ok, reply or error text, session ID or None, run line).
+    """Start one agent and wait. Returns (ok, reply or error text, session ID or None, run line, limit text).
 
+    The limit text is what of a failed run may say that the agent is out of quota (see limits.limit_text).
     The run line says how the run went, for the board: seconds, exit code,
     any "usage" figures, and the trace file. `trace` is where both output
     streams are kept, or None to keep nothing. `env` is the environment the
@@ -245,10 +253,10 @@ def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=N
             proc = start_and_wait(cmd, cwd, timeout, env, stdin)
         except subprocess.TimeoutExpired as err:
             write_trace(trace, cmd, cwd, started, mono, err, f"timed out after {timeout}s", stdin)
-            return False, f"timed out after {timeout}s", session, run_line(mono, None, "", trace, model)
+            return False, f"timed out after {timeout}s", session, run_line(mono, None, "", trace, model), ""
         except OSError as err:
             write_trace(trace, cmd, cwd, started, mono, None, str(err), stdin)
-            return False, str(err), session, run_line(mono, None, "", trace, model)
+            return False, str(err), session, run_line(mono, None, "", trace, model), str(err)  # the system may be short of processes
         ok, reply = read_reply(mode, proc, out, session_re)
         found = find_session(session_re, proc)
     # The session ID is for the board, which resumes it later, so it must come from the program, not from
@@ -261,12 +269,13 @@ def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=N
     line = run_line(mono, proc.returncode, usage_line(usage, proc.stdout + "\n" + proc.stderr), trace, model)
     if ok and reply:
         write_trace(trace, cmd, cwd, started, mono, proc, "done", stdin)
-        return True, reply, found, line
+        return True, reply, found, line, ""
     # Show both streams: one agent prints noise on stderr and its real error as JSON on stdout.
-    # The tail is kept, and the board's limit check reads this text, so the error must not be lost.
-    detail = "\n".join(part for part in (proc.stderr.strip(), reply or proc.stdout.strip()) if part)
+    # The end of each is kept, where the error is.
+    printed = proc.stderr.strip(), reply or proc.stdout.strip()
     write_trace(trace, cmd, cwd, started, mono, proc, "failed" if proc.returncode else "empty reply", stdin)
-    return False, (detail or f"exit code {proc.returncode}")[-2000:], found, line
+    return (False, both_ends(*printed) or f"exit code {proc.returncode}", found, line,
+            limit_text(*printed, proc.returncode))
 
 
 def run_line(mono, returncode, usage, trace, model=None):
