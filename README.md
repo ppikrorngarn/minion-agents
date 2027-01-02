@@ -275,6 +275,10 @@ available agent in `agents.json` order. Then:
 | Every agent failed it | Marks the task blocked. `minion-agents reopen <id>` puts it back |
 | An edit task, and no agent has an edit command | Marks the task blocked |
 
+Busy, quota and login errors are looked for in the last 3 lines of each output stream only (1000 characters at most,
+stack traces left out), since what an agent printed before that is its work, which may talk about quotas too. On macOS
+and Linux, a run that was killed is never taken for one.
+
 A task someone claimed by hand while the pass was looking at it is left to its new holder, not marked blocked. If the board file is locked when a run's result is written, the dispatcher says so and carries on with the other runs; that task keeps its claim until it expires and a later pass retries it.
 
 `minion-agents agents` shows who is resting and why: the line of the agent's output

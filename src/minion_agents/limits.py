@@ -5,6 +5,8 @@ MAX_ATTEMPTS = 3   # a strict task blocks after this many failures by its one ag
 COOLDOWN_MIN = 30  # how long an agent is skipped after a quota or login error
 TRANSIENT_MIN = 2  # how long it is skipped after a passing error, such as "model at capacity"
 TRANSIENT_HITS = 3 # passing errors in one dispatch pass before an agent is treated as out of quota
+LAST_LINES = 3     # a program says why it stopped at the end: what it printed before that is its work
+LAST_CHARS = 1000  # and no more than this of those lines: one line of JSON can hold all the work of a run
 
 MAX_SECONDS = 3_000_000_000  # the longest claim, about 95 years: later than that is no date on some systems
 
@@ -22,7 +24,7 @@ LIMIT_RE = re.compile(
     r"out of (extra usage|(usage )?credits?|tokens|funds)|credit balance|"
     r"credits? (exhausted|depleted)|insufficient (available )?credits?|"
     r"session expired|token (has )?expired|failed to authenticate|"
-    r"sign in again|log in again|run /login|run `?\w+ (auth )?login\b|invalid api key|"
+    r"sign in again|log in again|run /login|run `?\w+ (auth )?login\b|invalid api key|\bHTTP 401\b|"
     r"overloaded|at capacity|temporarily unavailable|\b429\b",
     re.I,
 )
@@ -41,6 +43,25 @@ HARD_RE = re.compile(
     r"budget|credit|resets? ",
     re.I,
 )
+
+
+# Lines that say nothing by themselves: a stack frame, or only the brackets that close a JSON text.
+FILLER_RE = re.compile(r"(at .*:\d+\)?|File \".*|[\[\]{}(),; ]*)$")
+
+CTRL_C_EXIT = 0xC000013A  # what Windows reports for a program that Ctrl+C or Ctrl+Break ended
+
+
+def limit_text(stderr, stdout, returncode):
+    """The part of a failed run's output that may say the agent is unavailable: the last lines of each stream.
+
+    The rest is the agent's work, which may well talk about a quota or quote line 429 of a file. A run that a
+    signal ended (a negative code, or 128 and the signal from a shell) did not stop for a limit at all.
+    """
+    if returncode < 0 or 128 < returncode < 160 or returncode == CTRL_C_EXIT:
+        return ""
+    ends = ("\n".join([line for line in stream.splitlines() if not FILLER_RE.match(line.strip())][-LAST_LINES:])[-LAST_CHARS:]
+            for stream in (stderr, stdout))
+    return "\n".join(end for end in ends if end)
 
 
 def classify(text):

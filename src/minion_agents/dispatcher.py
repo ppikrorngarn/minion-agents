@@ -158,9 +158,9 @@ class Pass:
         """
         task_id, agent, token, before = self.running.pop(future)
         try:
-            ok, text, session, line = future.result()
+            ok, text, session, line, limit = future.result()
         except Exception as err:  # a bug in the run itself counts as a failed run
-            ok, text, session, line = False, f"dispatcher error: {err}", None, ""
+            ok, text, session, line, limit = False, f"dispatcher error: {err}", None, "", ""
         try:
             with tx(self.conn):
                 gone = get(self.conn, task_id) is None  # deleted while it ran, once its claim expired
@@ -187,14 +187,14 @@ class Pass:
                 else:
                     self.say(f"{task_id} result from {agent} was dropped: the claim was lost")
                 return None
-            kind = classify(text)
+            kind = classify(limit)
             if kind == TRANSIENT:
                 self.flaky[agent] += 1
                 if self.flaky[agent] >= TRANSIENT_HITS:
                     kind = LIMIT_HIT  # busy this often is as good as out of quota: rest it properly
             if kind:
                 minutes = TRANSIENT_MIN if kind == TRANSIENT else COOLDOWN_MIN
-                reason = limit_reason(text)
+                reason = limit_reason(limit)
                 set_down(self.conn, agent, minutes, reason)
                 release(self.conn, task_id, agent, text, kind=LIMITED, token=token)
                 self.say(f"{task_id} {agent} resting until {clock(now() + minutes * 60)} ({minutes} min): {reason}")
