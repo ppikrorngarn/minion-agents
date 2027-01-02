@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
-from minion_agents import agents, board, cli, config, db, dispatcher, forms, limits, routing, runner, view
+from minion_agents import agents, board, cli, config, db, dispatcher, forms, limits, loops, routing, runner, view
 from tests.support import BROKEN, ECHO, LIMITED, OK, PY, Base
 
 
@@ -379,6 +379,154 @@ class DispatchTest(Base):
         self.assertEqual(self.kinds(t), [("human", "created")])
         self.assertFalse(hook_path.exists())
         self.assertIsNotNone(board.claim(self.conn, t, "human"))  # its approval is still there
+
+
+class LoopsTest(Base):
+    """Several `dispatch --loop`, each with its own agents, on one board."""
+
+    def setUp(self):
+        super().setUp()
+        self.edit = {"cmd": OK["cmd"], "cmd_edit": OK["cmd"]}
+        self.loops = {}
+
+    def loop(self, name, agents, settled=True, **kw):
+        loop = self.loops.setdefault(name, loops.Loop(self.conn, name))
+        loop.since = db.now() - (loops.GRACE + 1 if settled else 1)
+        dispatcher.dispatch(self.conn, agents=agents, timeout=30, say=lambda line: None, loop=loop, **kw)
+
+    def add_edit(self, **kw):
+        return board.add(self.conn, "edit", edit=True, cwd=self.tmp.name, **kw)
+
+    def holder(self, t):
+        return db.get(self.conn, t)["claimed_by"] if self.status(t) == "done" else self.status(t)
+
+    def test_a_task_another_loop_may_take_is_not_blocked(self):
+        self.loop("two", {"beta": self.edit})  # says what it can start
+        edit = self.add_edit()
+        self.loop("one", {"alpha": OK})
+        self.assertEqual(self.status(edit), "ready")
+        self.loop("two", {"beta": self.edit})
+        self.assertEqual(self.holder(edit), "beta")
+
+    def test_a_failed_task_goes_on_to_the_other_loop_and_is_blocked_when_all_failed(self):
+        self.loop("two", {"beta": BROKEN})
+        for to in (None, "alpha"):  # for anyone, and for an agent of the first loop
+            t = board.add(self.conn, "x", to=to)
+            self.loop("one", {"alpha": BROKEN})
+            self.assertEqual(self.status(t), "ready")
+            self.loop("two", {"beta": BROKEN})
+            self.assertEqual(self.status(t), "blocked")
+            self.assertEqual([a for a, kind in self.kinds(t) if kind == "failed"], ["alpha", "beta"])
+
+    def test_a_task_for_an_agent_of_another_loop_waits_for_it(self):
+        t = board.add(self.conn, "x", to="alpha")
+        self.loop("two", {"beta": OK})
+        self.assertEqual(self.status(t), "ready")
+        routing.set_down(self.conn, "alpha", 30)
+        strict = board.add(self.conn, "y", to="alpha", strict=True)
+        self.loop("two", {"beta": OK})
+        self.assertEqual((self.status(t), self.status(strict)), ("done", "ready"))
+
+    def test_a_task_its_own_agent_may_not_take_goes_to_the_other_loop(self):
+        self.loop("one", {"alpha": OK})
+        self.loop("two", {"beta": self.edit})
+        t = self.add_edit(to="alpha")
+        self.loop("one", {"alpha": OK})
+        self.assertEqual(self.status(t), "ready")
+        self.loop("two", {"beta": self.edit})
+        self.assertEqual(self.holder(t), "beta")
+
+    def test_two_loops_may_have_an_agent_of_one_name(self):
+        for strict in (False, True):
+            self.loop("two", {"alpha": self.edit})
+            self.loop("three", {"alpha": OK})
+            t = self.add_edit(to="alpha", strict=strict)
+            self.loop("one", {"alpha": OK})
+            self.assertEqual(self.status(t), "ready")
+            self.loop("two", {"alpha": self.edit})
+            self.assertEqual(self.holder(t), "alpha")
+
+    def test_a_task_for_a_resting_agent_of_a_loop_that_says_nothing_is_not_blocked(self):
+        routing.set_down(self.conn, "beta", 30)
+        t = self.add_edit(to="beta")
+        self.loop("one", {"alpha": OK})
+        self.loop("one", {"alpha": {"cmd": OK["cmd"], "cmd_edit": BROKEN["cmd"]}})
+        self.assertEqual(self.status(t), "ready")
+
+    def test_a_follow_up_waits_for_the_loop_of_the_agent_that_ran_the_first_task(self):
+        first = board.add(self.conn, "first")
+        second = board.add(self.conn, "then", follows=first, after=[first], hold=True)
+        self.loop("one", {"alpha": OK})
+        board.approve(self.conn, second)
+        self.loop("two", {"beta": OK})
+        self.assertEqual(self.status(second), "ready")
+        self.loop("one", {"alpha": OK})
+        self.assertEqual(self.holder(second), "alpha")
+
+    def test_a_new_loop_blocks_nothing_yet_and_one_that_stopped_is_counted_on_a_little_longer(self):
+        t = self.add_edit()
+        self.loop("one", {"alpha": OK}, settled=False)
+        self.assertEqual(self.status(t), "ready")
+        self.loop("two", {"alpha": OK})  # no better
+        self.assertEqual(self.status(t), "blocked")
+        loop = loops.Loop(self.conn, "x")
+        loop.since -= 1000
+        self.assertTrue(loop.settled())
+        loop.seen -= loops.GRACE + 1  # the computer slept
+        self.assertFalse(loop.settled())
+        loop.since, loop.seen = db.now() + 3000, db.now() + 3600  # the clock was set back
+        self.assertFalse(loop.settled())
+        self.assertLessEqual(loop.since, db.now())
+
+    def test_a_strict_task_and_one_outside_every_root_are_still_blocked(self):
+        self.loop("two", {"beta": self.edit}, roots=["/nowhere"])
+        strict = board.add(self.conn, "x", to="alpha", strict=True)
+        outside = self.add_edit()
+        self.loop("one", {"alpha": BROKEN})
+        self.assertEqual((self.status(strict), self.status(outside)), ("blocked", "blocked"))
+
+    def test_a_loop_that_is_gone_is_not_waited_for(self):
+        self.loop("two", {"beta": self.edit})
+        self.conn.execute("UPDATE loops SET until = ?", (db.now() - 1,))
+        t = self.add_edit()
+        self.loop("one", {"alpha": OK})
+        self.assertEqual(self.status(t), "blocked")
+        self.assertEqual([r["id"] for r in self.conn.execute("SELECT id FROM loops")], ["one"])
+
+    def test_a_row_that_makes_no_sense_is_skipped(self):
+        able = '{"beta": {"cmd_edit": true, "needs_cwd": false, "roots": %s}}'
+        rows = [(text, db.now() + 60) for text in ("nonsense", "[]", '{"beta": 1}', '{"beta": {}}', "[" * 200000,
+                                                   able % '["~nosuchuser/x"]', able % '["a\\u0000b"]')]
+        rows += [(able % "[]", "zzz"), (able % "[]", db.now() + 1e9)]  # would never run out
+        for i, (text, until) in enumerate(rows):
+            self.conn.execute("INSERT INTO loops VALUES (?, ?, ?)", (f"bad{i}", text, until))
+        self.conn.execute("INSERT INTO loops VALUES ('bytes', CAST(x'ff' AS TEXT), ?)", (db.now() + 60,))
+        t = self.add_edit()
+        self.loop("one", {"alpha": OK})
+        self.assertEqual(self.status(t), "blocked")
+        self.assertFalse(self.conn.execute("SELECT 1 FROM loops WHERE id IN ('bad7', 'bad8')").fetchone())
+
+    def test_the_command_goes_on_saying_so_while_it_loops(self):
+        seen = []
+
+        def nap(seconds):
+            self.conn.execute("DELETE FROM loops")
+            end = time.monotonic() + 10
+            while not seen and time.monotonic() < end:  # the pass is over, and the loop says it again all the same
+                seen.extend(r["agents"] for r in self.conn.execute("SELECT agents FROM loops"))
+            raise SystemExit(0)
+        path = Path(self.tmp.name) / "agents.json"
+        path.write_text(json.dumps({"alpha": OK}))
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path, "MINION_AGENTS_AGENTS": str(path)}), \
+                mock.patch.object(loops, "SAY_EVERY", 0.05), \
+                mock.patch.object(cli.signal, "signal"), mock.patch.object(cli.time, "sleep", nap):
+            with self.assertRaises(SystemExit):
+                cli.main(["dispatch", "--loop", "5"])
+            self.assertEqual([list(json.loads(text)) for text in seen], [["alpha"]])
+            self.conn.execute("DELETE FROM loops")
+            cli.main(["dispatch"])
+        self.assertFalse(self.conn.execute("SELECT 1 FROM loops").fetchone())
+
 
 class LimitTextTest(unittest.TestCase):
     """LIMIT_RE against text real agent CLIs print. Product names and URLs are replaced."""

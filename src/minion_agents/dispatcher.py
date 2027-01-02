@@ -15,6 +15,7 @@ from .config import load_config
 from .db import BLOCKED, CLAIMABLE, COMMIT, DONE, FAILED, FREE, HOOK, LIMITED, RUN, SESSION, board_dir, get, log, now, \
     open_deps_sql, tx
 from .limits import COOLDOWN_MIN, LIMIT_HIT, TRANSIENT, TRANSIENT_HITS, TRANSIENT_MIN, classify, limit_reason
+from .loops import left_to_its_agent, may_come
 from .paths import is_plain_name
 from .routing import pick_agent, rest_ends, set_down
 from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, reset_stop, run_agent, run_check, \
@@ -302,7 +303,7 @@ def run_pending_checks(conn, say, timeout, tried, every=0):
 
 
 def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1, sleep=time.sleep, hooks=None,
-             roots=None, check_timeout=CHECK_TIMEOUT, check_every=0):
+             roots=None, check_timeout=CHECK_TIMEOUT, check_every=0, loop=None):
     """One pass over the board: run every free task, rerouting when an agent fails.
 
     Up to `jobs` runs go at once in total, and up to each agent's "parallel"
@@ -325,6 +326,10 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
     `check_timeout` is the limit for one --until check, and `check_every` the
     least time between two tries of the same check by any dispatcher (0: every
     pass tries it).
+
+    `loop` is the loops.Loop this pass belongs to, under `dispatch --loop`. It says on the board which agents
+    it can start, and a task that none of its own may take is left to another loop that has one which may.
+    Only when there is none is the task blocked.
     """
     if agents is None:
         cfg = load_config()  # one read of agents.json: agents, hooks and roots, checked before any run starts
@@ -333,6 +338,8 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
         roots = cfg.roots if roots is None else roots
     hooks = hooks or {}
     roots = roots or []
+    if loop and not dry_run:
+        loop.say(conn, agents, roots)
     reset_stop()  # a new pass may start agents even if an earlier pass was stopped
     tried = set()  # the --until checks already run in this pass
     if not dry_run:  # a check is the person's own command: a dry run only says what would start
@@ -359,12 +366,17 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
                         p.pending.remove(task_id)
                         say(f"{task_id!r} is not a plain task ID; skipped")
                         continue
-                    if task["assignee"] and task["assignee"] not in agents:
+                    if left_to_its_agent(conn, task, agents, loop):
                         p.pending.remove(task_id)  # no starter for this name: someone pulls the task by hand
                         continue
                     agent, why = pick_agent(conn, task, agents, busy)
                     if agent and (task["edit"] or task["commit_changes"]) and outside_roots(task["cwd"] or str(p.board), roots):
                         agent, why = None, "blocked: " + outside_roots(task["cwd"] or str(p.board), roots)
+                    if why and why.startswith("blocked") and may_come(conn, task, agents, loop):
+                        p.pending.remove(task_id)
+                        if dry_run:
+                            say(f"{task_id} is left for another loop")
+                        continue
                     if agent and (task["model"] or "").startswith("-"):
                         agent, why = None, f"blocked: {task['model']!r} is an option, not a model"
                     if why == "busy":

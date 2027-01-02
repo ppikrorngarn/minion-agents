@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -18,6 +19,7 @@ from .config import ConfigError, load_config
 from .db import connect, get
 from .dispatcher import CHECK_EVERY, RUN_VAR, dispatch
 from .limits import COOLDOWN_MIN, MAX_RUN_SECONDS, MAX_SECONDS
+from .loops import Loop
 from .manage import add_agent, edit_agents, open_tasks, presets, remove_agent
 from .routing import MAX_REST_MIN, agent_row, command_for, is_up, set_down, set_up
 from .setup import doctor, init
@@ -564,11 +566,13 @@ def cmd_dispatch(a, conn):
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # launchd stops us with SIGTERM: a clean stop, not a crash
     except ValueError:
         pass  # handlers can only be installed on the main thread; tests may call main from another
-    while True:
-        dispatch(conn, timeout=a.timeout, dry_run=a.dry_run, jobs=a.jobs, check_every=CHECK_EVERY if a.loop else 0)
-        if not a.loop:
-            break
-        time.sleep(a.loop)
+    if not a.loop:
+        dispatch(conn, timeout=a.timeout, dry_run=a.dry_run, jobs=a.jobs, check_every=0)
+        return
+    with Loop(conn, secrets.token_hex(8)) as loop:
+        while True:
+            dispatch(conn, timeout=a.timeout, dry_run=a.dry_run, jobs=a.jobs, check_every=CHECK_EVERY, loop=loop)
+            time.sleep(a.loop)
 
 
 def cmd_status(a, conn):

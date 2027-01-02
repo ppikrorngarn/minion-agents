@@ -61,12 +61,22 @@ CREATE TABLE IF NOT EXISTS task_checks (
 );
 """
 
+# One row per running `dispatch --loop`: the agents it can start, as JSON, and how long that may be believed.
+# Loops may each have an agents.json of their own, and a task is blocked only when none of them can take it.
+LOOPS_TABLE = """
+CREATE TABLE IF NOT EXISTS loops (
+    id     TEXT PRIMARY KEY,
+    agents TEXT NOT NULL,
+    until  REAL NOT NULL
+);
+"""
+
 EVENTS_INDEX = "CREATE INDEX IF NOT EXISTS events_task ON events(task_id, at)"  # board_view asks for the last event of every task
 
 # The REFERENCES on events.task_id is documentation only: PRAGMA foreign_keys
 # is left off (SQLite's default), which is also what lets widen_status drop
 # and rebuild tasks while the events rows keep pointing at it by name.
-SCHEMA = TASKS_TABLE + DEPS_TABLE + CHECKS_TABLE + """
+SCHEMA = TASKS_TABLE + DEPS_TABLE + CHECKS_TABLE + LOOPS_TABLE + """
 CREATE TABLE IF NOT EXISTS events (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id TEXT NOT NULL REFERENCES tasks(id),
@@ -280,6 +290,7 @@ MIGRATIONS = [
     lambda conn, path: [conn.execute(stmt) for stmt in DEPS_TABLE.split(";") if stmt.strip()],  # before --after
     lambda conn, path: [conn.execute(stmt) for stmt in CHECKS_TABLE.split(";") if stmt.strip()],  # before --until
     lambda conn, path: _add_column(conn, "lease_until", "REAL", "task_checks"),  # before dispatchers shared the checks
+    lambda conn, path: conn.execute(LOOPS_TABLE),  # before loops told each other which agents they start
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 
