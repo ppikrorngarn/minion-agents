@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
-from minion_agents import agents, board, cli, config, db, dispatcher, forms, limits, routing, view
+from minion_agents import agents, board, cli, config, db, dispatcher, forms, limits, routing, runner, view
 from tests.support import BROKEN, ECHO, LIMITED, OK, PY, Base
 
 
@@ -795,6 +795,130 @@ class TimeoutTest(Base):
             self.fail(f"agent {pid} is still running after Ctrl+C on the dispatcher")
 
 
+class CancelRunningTest(Base):
+    """cancel --stop ends the run of a task, and nobody tries it again."""
+
+    def cancel_while_running(self, meanwhile):
+        """Run a task, call meanwhile(task) once its agent has started, and return (task, seconds it took, lines said)."""
+        mark = Path(self.tmp.name) / "started"
+        slow = {"cmd": [PY, "-c", "import sys, time; open(sys.argv[1], 'w').close(); print('usage limit', flush=True); time.sleep(30)",
+                        str(mark)]}
+        t = board.add(self.conn, "x")
+        said, began, real = [], time.monotonic(), dispatcher.wait
+
+        def wait(running, **kw):
+            end = time.monotonic() + 20
+            while not mark.exists() and time.monotonic() < end:
+                time.sleep(0.02)
+            mark.unlink()
+            meanwhile(t)
+            return real(running, **kw)
+        with mock.patch.object(dispatcher, "STOP_EVERY", 0.1), mock.patch.object(dispatcher, "wait", wait):
+            dispatcher.dispatch(self.conn, agents={"alpha": slow}, timeout=30, say=said.append,
+                                hooks={kind: [PY, "-c", "import sys; open(sys.argv[1], 'w').close()",
+                                              str(Path(self.tmp.name) / "hook")] for kind in ("failed", "limited", "done")})
+        return t, time.monotonic() - began, said
+
+    def test_the_run_is_stopped_and_not_tried_again(self):
+        t, took, said = self.cancel_while_running(lambda t: board.cancel(self.conn, t, stop=True))
+        self.assertLess(took, 15)
+        self.assertEqual(self.status(t), "cancelled")
+        self.assertEqual([kind for _, kind in self.kinds(t)], ["created", "claimed", "cancelled", "run"])
+        self.assertIn(f"{t} was cancelled while alpha ran it", said)
+        self.assertTrue(routing.is_up(self.conn, "alpha"))
+        self.assertFalse((Path(self.tmp.name) / "hook").exists())
+
+    def test_a_task_reopened_at_once_still_loses_the_old_run(self):
+        def again(t):
+            board.cancel(self.conn, t, stop=True)
+            self.assertFalse(board.reopen(self.conn, t))  # the old run may still be going
+            self.assertGreater(board.stopping(self.conn, t), 5)
+            self.conn.execute("UPDATE tasks SET claim_expires = ?", (db.now() - 1,))
+            self.assertTrue(board.reopen(self.conn, t))
+        t, took, _ = self.cancel_while_running(again)
+        self.assertLess(took, 15)
+        self.assertEqual(self.status(t), "ready")
+
+    def test_a_busy_dispatcher_stops_the_run_all_the_same(self):
+        left = []
+
+        def busy(t):  # on the dispatcher's own thread, as a slow check, hook or commit would be
+            board.cancel(self.conn, t, stop=True)
+            end = time.monotonic() + 10
+            while runner._named and time.monotonic() < end:
+                time.sleep(0.05)
+            left.append(list(runner._named))
+        self.cancel_while_running(busy)
+        self.assertEqual(left, [[]])
+
+    def test_a_cancel_just_before_the_failure_is_recorded_rests_nobody(self):
+        t, real = board.add(self.conn, "x"), dispatcher.classify
+
+        def late(text):
+            board.cancel(self.conn, t, stop=True)
+            return real(text)
+        with mock.patch.object(dispatcher, "classify", late):
+            self.dispatch({"alpha": {"cmd": [PY, "-c", "import sys; sys.exit('usage limit')"]}})
+        self.assertEqual(self.status(t), "cancelled")
+        self.assertTrue(routing.is_up(self.conn, "alpha"))
+
+    def test_deleting_a_cancelled_task_stops_its_run_too(self):
+        def gone(t):
+            board.cancel(self.conn, t, stop=True)
+            board.delete(self.conn, [t])
+        t, took, _ = self.cancel_while_running(gone)
+        self.assertLess(took, 15)
+        self.assertIsNone(db.get(self.conn, t))
+
+    def test_a_task_cancelled_before_its_agent_starts_is_not_started(self):
+        t, mark = board.add(self.conn, "x"), Path(self.tmp.name) / "ran"
+
+        def slow_git(conn, task_id):
+            board.cancel(conn, task_id, stop=True)
+            return 1
+        with mock.patch.object(dispatcher, "attempt_number", slow_git):
+            self.dispatch({"alpha": {"cmd": [PY, "-c", "import sys; open(sys.argv[1], 'w').close()", str(mark)]}})
+        self.assertEqual(self.status(t), "cancelled")
+        self.assertFalse(mark.exists())
+
+    def test_the_watcher_goes_on_after_the_board_could_not_be_opened(self):
+        real, failed = dispatcher.sqlite3.connect, []
+
+        def connect(*args, **kw):
+            if not failed:
+                failed.append(1)
+                raise dispatcher.sqlite3.OperationalError("unable to open database file")
+            return real(*args, **kw)
+        with mock.patch.object(dispatcher.sqlite3, "connect", connect):
+            _, took, _ = self.cancel_while_running(lambda t: board.cancel(self.conn, t, stop=True))
+        self.assertEqual(failed, [1])
+        self.assertLess(took, 15)
+
+    def test_an_earlier_cancel_does_not_stop_a_later_run(self):
+        t = board.add(self.conn, "x")
+        board.cancel(self.conn, t)
+        board.reopen(self.conn, t)
+        with mock.patch.object(dispatcher, "STOP_EVERY", 0.05):
+            self.dispatch({"alpha": {"cmd": [PY, "-c", "import time; time.sleep(0.5); print('fine')"]}})
+        self.assertEqual(self.status(t), "done")
+
+    def test_the_command_needs_stop_for_a_running_task(self):
+        t = board.add(self.conn, "x")
+        token = board.claim(self.conn, t, "alpha")
+        with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path}), contextlib.redirect_stdout(io.StringIO()) as out:
+            with self.assertRaises(SystemExit) as refused:
+                cli.main(["cancel", t])
+            self.assertIn("--stop", str(refused.exception))
+            self.assertEqual(self.status(t), "running")
+            cli.main(["cancel", t, "--stop"])
+            with self.assertRaises(SystemExit) as early:
+                cli.main(["reopen", t])
+            self.assertIn("try again in", str(early.exception))
+        self.assertIn("stay changed", " ".join(out.getvalue().split()))
+        self.assertFalse(board.done(self.conn, t, "alpha", "late", token))
+        self.assertEqual(self.status(t), "cancelled")
+
+
 class RootsTest(Base):
     """$roots in agents.json: the folders an edit task may point at."""
 
@@ -946,17 +1070,17 @@ class DeletedDuringPassTest(Base):
     def test_a_run_whose_task_was_deleted_leaves_nothing_behind(self):
         t = board.add(self.conn, "outlives its claim", to="alpha", strict=True)
         hook_ran = Path(self.tmp.name) / "hook-ran"
-        lines = []
+        lines, real = [], dispatcher.wait
 
-        def say(line):
-            lines.append(line)
-            if line == f"{t} -> alpha":  # as if the claim expired and the task was deleted mid-run
-                with db.tx(self.conn):
-                    self.conn.execute("DELETE FROM events WHERE task_id = ?", (t,))
-                    self.conn.execute("DELETE FROM tasks WHERE id = ?", (t,))
+        def wait(*args, **kw):  # as if the claim expired and the task was deleted mid-run
+            with db.tx(self.conn):
+                self.conn.execute("DELETE FROM events WHERE task_id = ?", (t,))
+                self.conn.execute("DELETE FROM tasks WHERE id = ?", (t,))
+            return real(*args, **kw)
 
         hook = [PY, "-c", f"open({str(hook_ran)!r}, 'w')"]
-        dispatcher.dispatch(self.conn, agents={"alpha": BROKEN}, timeout=30, say=say, hooks={"failed": hook})
+        with mock.patch.object(dispatcher, "wait", wait):
+            dispatcher.dispatch(self.conn, agents={"alpha": BROKEN}, timeout=30, say=lines.append, hooks={"failed": hook})
         self.assertIn(f"{t} was deleted while alpha ran it; the result is dropped", lines)
         self.assertEqual(self.kinds(t), [])                        # no orphan run event
         self.assertFalse(hook_ran.exists())                        # no hook for a task that is gone

@@ -2,7 +2,7 @@
 import time
 from collections import Counter
 
-from .board import checks_of, waiting_on
+from .board import checks_of, stopping, waiting_on
 from .db import DONE, now, waiting_sql
 
 def stamp(t):
@@ -29,6 +29,12 @@ def shown_status(task):
         return "waiting"  # a dependency that is cancelled or blocked keeps it here too: it is stuck, and show says on what
     expired = task["status"] == "running" and task["claim_expires"] < now()
     return "expired" if expired else task["status"]
+
+
+def not_reopened(conn, task_id):
+    """Why reopen left a task alone."""
+    seconds = stopping(conn, task_id)
+    return f"{task_id} is being stopped; try again in {seconds:.0f} s" if seconds else f"{task_id} is not blocked, done or cancelled"
 
 
 def waiting_text(conn, task_id):

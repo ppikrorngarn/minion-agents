@@ -351,17 +351,23 @@ def approve(conn, task_id, by=ME):
     return None
 
 
-def cancel(conn, task_id, by=ME, reason=""):
+STOPPING = 10  # seconds a dispatcher has to stop the run of a cancelled task
+
+
+def cancel(conn, task_id, by=ME, reason="", stop=False):
     """Take a task off the board for good: from ready (held or not), blocked, or a run whose claim expired.
 
     A task someone is running, a done task and a cancelled task are left alone. `reopen` undoes it.
+    With `stop`, a task someone is running is taken off too: the dispatcher that runs it sees that, and stops the run.
+    That takes a moment, so the task cannot be reopened for STOPPING seconds: a new run must not meet the old one.
     """
     with tx(conn):
         ok = conn.execute(
-            "UPDATE tasks SET status = 'cancelled', claimed_by = NULL, claim_expires = NULL, held = 0, "
+            "UPDATE tasks SET status = 'cancelled', claimed_by = NULL, held = 0, "
+            "claim_expires = CASE WHEN status = 'running' AND claim_expires >= :now THEN :now + :stopping END, "
             "updated_at = :now WHERE id = :id AND (status IN ('ready', 'blocked') "
-            "OR (status = 'running' AND claim_expires < :now))",
-            {"now": now(), "id": task_id},
+            "OR (status = 'running' AND (claim_expires < :now OR :stop)))",
+            {"now": now(), "id": task_id, "stop": int(stop), "stopping": STOPPING},
         ).rowcount == 1
         if ok:
             approvals.forget(board_dir(conn), task_id)
@@ -369,12 +375,30 @@ def cancel(conn, task_id, by=ME, reason=""):
     return ok
 
 
+def last_claim(conn, task_id):
+    """The number of the event of a task's latest claim; whatever happens to the task later has a higher one."""
+    return conn.execute("SELECT max(id) FROM events WHERE task_id = ? AND kind = ?", (task_id, CLAIMED)).fetchone()[0] or 0
+
+
+def stopping(conn, task_id):
+    """Seconds until a task cancelled while it ran can be reopened; 0 when it can be now."""
+    task = get(conn, task_id)
+    return max(0, (task["claim_expires"] or 0) - now()) if task is not None and task["status"] == "cancelled" else 0
+
+
+def called_off(conn, task_id, since):
+    """Whether a task was cancelled after event `since`, also when it was reopened meanwhile, or is gone altogether."""
+    return get(conn, task_id) is None or conn.execute(
+        "SELECT 1 FROM events WHERE task_id = ? AND kind = ? AND id > ?", (task_id, CANCELLED, since)).fetchone() is not None
+
+
 def reopen(conn, task_id, by=ME):
     with tx(conn):
         ok = conn.execute(
             "UPDATE tasks SET status = 'ready', claimed_by = NULL, claim_expires = NULL, attempts = 0, "
-            "updated_at = ? WHERE id = ? AND status IN ('blocked', 'done', 'cancelled')",
-            (now(), task_id),
+            "updated_at = :now WHERE id = :id AND (status IN ('blocked', 'done') "
+            "OR (status = 'cancelled' AND (claim_expires IS NULL OR claim_expires < :now)))",
+            {"now": now(), "id": task_id},
         ).rowcount == 1
         if ok:
             # Forget earlier failures so every agent may try again.

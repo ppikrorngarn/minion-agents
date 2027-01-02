@@ -30,7 +30,7 @@ from .db import APPROVED, BEAT, BLOCKED, CANCELLED, CLAIMED, COMMIT, CREATED, DO
 from .dispatcher import RUN_VAR, self_command
 from .forms import add_from_answers
 from .routing import MAX_REST_MIN, is_up, set_down, set_up
-from .view import CHIP_ORDER, agent_status, ago, board_view, event_text, holder_of, latest_events, level_of, row_cells, \
+from .view import CHIP_ORDER, agent_status, ago, board_view, event_text, holder_of, latest_events, level_of, not_reopened, row_cells, \
     approved_text, stamp, waiting_text
 
 ICONS = {"running": "●", "STALE": "◐", "expired": "◌", "ready": "○", "waiting": "…", "held": "◇", "blocked": "✗", "done": "✓",
@@ -905,7 +905,7 @@ class BoardApp(App):
     def action_reopen(self):
         if self.selected:
             ok = reopen(self.conn, self.selected)
-            self.say(f"reopened {self.selected}" if ok else f"{self.selected} is not blocked, done or cancelled")
+            self.say(f"reopened {self.selected}" if ok else not_reopened(self.conn, self.selected))
             self.refresh_board()
 
     def action_delete(self):

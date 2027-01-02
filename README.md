@@ -198,7 +198,12 @@ ID), the commands that are a person's call are refused: `ok`, `reopen`,
   not the one the dispatcher later runs in.
 - **Cancel.** `minion-agents cancel <id> [--reason TEXT]` takes a task off the board
   for good when it is ready (held or not), blocked, or its run died. A task
-  someone is running is left alone: wait, or let its claim expire. Cancelled
+  someone is running is left alone unless you add `--stop`: the dispatcher that
+  runs it then stops the agent within seconds, with what it started, as at a
+  timeout. That is not a failure, so nobody tries the task again and no hook
+  runs. Files the agent changed so far stay changed, and nothing is committed.
+  Such a task can be reopened after 10 seconds, when the old run is gone. A
+  task taken by hand only leaves the board: whoever holds it cannot finish it. Cancelled
   tasks leave `list` and the open board like done ones (`--all`, `--since`
   and `t` in the UI still show them), and `minion-agents reopen` brings one back. The
   first time a board made before this command is opened, its tasks table is
