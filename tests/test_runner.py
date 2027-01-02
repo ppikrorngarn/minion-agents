@@ -1,6 +1,7 @@
 """Running one agent: traces, commits, sessions and stopping agents."""
 import contextlib
 import io
+import json
 import locale
 import os
 import signal
@@ -12,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
-from minion_agents import board, cli, config, db, dispatcher, runner
+from minion_agents import board, cli, config, db, dispatcher, limits, routing, runner, view
 from tests.support import BROKEN, ECHO, OK, PY, Base
 
 
@@ -505,6 +506,87 @@ class SessionTest(Base):
         self.dispatch({"alpha": SESSIONED, "beta": OK})
         self.assertEqual(db.get(self.conn, second)["result"], f"continued {session}")
         self.assertEqual(self.session_of(second), ("alpha", session))
+
+    def test_a_follow_up_added_before_the_first_ran_goes_to_the_agent_that_ran_it(self):
+        first = board.add(self.conn, "first")
+        second = board.add(self.conn, "follow-up", follows=first, after=[first])
+        self.assertIsNone(db.get(self.conn, second)["assignee"])  # nobody knows yet
+        routing.set_down(self.conn, "beta", 30)
+        agents = {"beta": OK, "alpha": SESSIONED}  # beta is first in line, but rests while the first task runs
+        dispatcher.dispatch(self.conn, agents=agents, timeout=30,
+                            say=lambda line: routing.set_up(self.conn, "beta") if "done by" in line else None)
+        session = self.session_of(first)[1]
+        self.assertEqual(db.get(self.conn, second)["result"], f"continued {session}")
+        self.assertEqual(db.get(self.conn, second)["claimed_by"], "alpha")
+
+    def test_such_a_follow_up_is_not_handed_to_another_agent_by_next(self):
+        first = board.add(self.conn, "first")
+        second = board.add(self.conn, "follow-up", follows=first, after=[first], edit=True, cwd=self.tmp.name)
+        dispatcher.dispatch(self.conn, agents={"alpha": SESSIONED}, timeout=30, say=lambda line: None, roots=["/nowhere"])
+        board.reopen(self.conn, second)
+        self.assertIsNone(board.claim_next(self.conn, "beta"))
+        self.assertEqual(board.claim_next(self.conn, "alpha")[0], second)  # its approval still covers it
+
+    def after_alpha(self, **kw):
+        """A follow-up, on hold, of a task for anyone that alpha ran."""
+        first = board.add(self.conn, "first")
+        second = board.add(self.conn, "follow-up", follows=first, after=[first], hold=True, **kw)
+        self.dispatch({"alpha": SESSIONED})
+        board.approve(self.conn, second)
+        return second
+
+    def test_such_a_follow_up_goes_to_anyone_when_its_agent_is_gone(self):
+        second = self.after_alpha()
+        self.assertIn("for:      alpha, which ran", view.render_task(self.conn, db.get(self.conn, second)))
+        self.assertIsNone(board.claim_next(self.conn, "beta", could=lambda name, task: True))
+        self.assertEqual(board.claim_next(self.conn, "beta", could=lambda name, task: False)[0], second)
+        second = self.after_alpha()
+        self.dispatch({"beta": OK})
+        self.assertEqual(db.get(self.conn, second)["claimed_by"], "beta")
+
+    def test_next_gives_it_to_another_when_its_agent_rests_or_failed_it(self):
+        second = self.after_alpha()
+        routing.set_down(self.conn, "alpha", 30)
+        self.assertEqual(board.claim_next(self.conn, "beta")[0], second)
+        routing.set_up(self.conn, "alpha")
+        second = self.after_alpha()
+        board.release(self.conn, second, "alpha", "no", kind=db.FAILED, token=board.claim(self.conn, second, "alpha"))
+        self.assertEqual(board.claim_next(self.conn, "beta")[0], second)
+
+    def test_next_asks_agents_json_whether_its_agent_could(self):
+        path = Path(self.tmp.name) / "agents.json"
+        for alpha, goes_to_beta in ((OK, True), ({**OK, "cmd_edit": OK["cmd"]}, False)):
+            second = self.after_alpha(edit=True, cwd=self.tmp.name)
+            path.write_text(json.dumps({"alpha": alpha}))
+            with mock.patch.dict(os.environ, {"MINION_AGENTS_DB": self.db_path, "MINION_AGENTS_AGENTS": str(path)}), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.nullcontext() if goes_to_beta else self.assertRaises(SystemExit):
+                cli.main(["next", "--as", "beta"])
+            self.assertEqual(db.get(self.conn, second)["claimed_by"], "beta" if goes_to_beta else None)
+
+    def test_a_strict_one_waits_for_its_agent_and_tries_it_again(self):
+        second = self.after_alpha(strict=True)
+        routing.set_down(self.conn, "alpha", 30)
+        self.dispatch({"alpha": SESSIONED, "beta": OK})
+        self.assertEqual(db.get(self.conn, second)["status"], "ready")
+        routing.set_up(self.conn, "alpha")
+        self.dispatch({"alpha": BROKEN, "beta": OK})
+        self.assertEqual((db.get(self.conn, second)["status"], db.get(self.conn, second)["attempts"]),
+                         ("blocked", limits.MAX_ATTEMPTS))
+
+    def test_such_a_follow_up_waits_for_its_busy_agent(self):
+        second = self.after_alpha()
+        agents = {"beta": OK, "alpha": SESSIONED}
+        task = db.get(self.conn, second)
+        self.assertEqual(routing.pick_agent(self.conn, task, agents, ["alpha"]), (None, "busy"))
+        self.assertEqual(routing.pick_agent(self.conn, task, agents), ("alpha", None))
+
+    def test_a_follow_up_of_a_task_done_by_hand_is_for_anyone(self):
+        first = board.add(self.conn, "first")
+        second = board.add(self.conn, "follow-up", follows=first, after=[first])
+        board.done(self.conn, first, "human", "did it", board.claim(self.conn, first, "human"))
+        self.dispatch({"beta": OK})
+        self.assertEqual(db.get(self.conn, second)["claimed_by"], "beta")
 
     def test_without_resume_the_follow_up_gets_the_earlier_result(self):
         first = board.add(self.conn, "first", to="alpha")

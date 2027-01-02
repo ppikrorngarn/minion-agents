@@ -1,7 +1,7 @@
 """Who gets a task: which agents may run it, who is resting, and who is picked."""
 from collections import Counter
 
-from .board import failed_agents
+from .board import failed_agents, meant_for
 from .db import now
 from .limits import MAX_ATTEMPTS
 
@@ -39,7 +39,8 @@ def command_for(spec, task):
 
 def candidates(conn, task, agents):
     """The agents that may still run this task, in failover order, or (None, why) when none may."""
-    preferred = [task["assignee"]] if task["assignee"] else []
+    first = meant_for(conn, task)
+    preferred = [first] if first in agents else []
     names = preferred if task["strict"] else list(dict.fromkeys(preferred + list(agents)))
     names = [n for n in names if command_for(agents[n], task)]
     if not names:
@@ -83,7 +84,7 @@ def pick_agent(conn, task, agents, busy=()):
             continue
         if busy[name] >= agents[name].get("parallel", 1):
             # Wait for the agent the task is for rather than reroute it; a task for anyone moves on.
-            if name == task["assignee"]:
+            if name == meant_for(conn, task):
                 return None, "busy"
             waiting_on_busy = True
             continue

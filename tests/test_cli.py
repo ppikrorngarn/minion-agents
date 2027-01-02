@@ -701,7 +701,7 @@ class DeleteCliTest(Base):
         t = board.add(self.conn, "claimed then deleted")
         real = cli.claim_next
 
-        def claim_then_delete(conn, agent, ttl):
+        def claim_then_delete(conn, agent, ttl, could):
             got = real(conn, agent, 0.01)
             time.sleep(0.05)  # expired on any clock (Windows ticks in ~15 ms), so delete may take it
             board.delete(conn, [t])

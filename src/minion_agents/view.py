@@ -2,7 +2,7 @@
 import time
 from collections import Counter
 
-from .board import checks_of, stopping, waiting_on
+from .board import checks_of, meant_for, stopping, waiting_on
 from .db import DONE, now, waiting_sql
 
 def stamp(t):
@@ -83,13 +83,19 @@ def event_text(event):
     return "" if event["kind"] == DONE else event["text"]
 
 
+def first_for(conn, task):
+    """What show says of a task that names no agent: anyone, or first the agent that ran the task it follows."""
+    first = meant_for(conn, task) if task["status"] == "ready" else None
+    return f"{first}, which ran {task['follows']}; anyone if it cannot" if first else "anyone"
+
+
 def render_task(conn, task):
     """One task with its events, as text. show and next print it."""
     level = level_of(task)
     may = "read only" if level == "read" else "edit files in its folder"
     lines = [f"{task['id']}  {task['title']}",
              f"  status:   {shown_status(task)}" + (f" (held by {task['claimed_by']})" if task["status"] == "running" else ""),
-             f"  for:      {task['assignee'] or 'anyone'}{' (strict)' if task['strict'] else ''}"
+             f"  for:      {task['assignee'] or first_for(conn, task)}{' (strict)' if task['strict'] else ''}"
              + (f", model {task['model']}" if task["model"] else ""),
              f"  may:      {may}{'; the dispatcher commits the changes' if level == 'commit' else ''}",
              f"  folder:   {task['cwd'] or '-'}"]
