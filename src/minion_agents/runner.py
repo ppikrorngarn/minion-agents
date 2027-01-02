@@ -121,6 +121,7 @@ def stop_group(proc):
 
 
 _live = set()                  # the agent processes running right now, for stop_all
+_named = {}                    # the same by the name their run was given, for stop_run
 _live_lock = threading.Lock()
 _stopping = False              # set by stop_all: no new agent may start until reset_stop
 
@@ -145,6 +146,14 @@ def stop_all():
             stop_group(proc)
         except OSError:
             pass  # one agent we cannot kill must not leave the others alive
+
+
+def stop_run(name):
+    """Stop the run with this name and everything it started. Nothing happens when it has not started yet, or has ended."""
+    with _live_lock:
+        proc = _named.get(name)
+    if proc:
+        stop_group(proc)
 
 
 LINGER = 5  # seconds to wait for the end of the output once the program itself has ended
@@ -189,7 +198,7 @@ def feed(stream, text):
             out.write(text)
 
 
-def start_and_wait(cmd, cwd, timeout, env, stdin):
+def start_and_wait(cmd, cwd, timeout, env, stdin, name=None):
     """Start one agent in its own process group and wait for it. Returns a CompletedProcess.
 
     A timed-out run must stop everything the agent started, so nothing keeps
@@ -200,6 +209,7 @@ def start_and_wait(cmd, cwd, timeout, env, stdin):
     Output that is not valid text is kept, with a mark for each byte that is not.
     The run is over when the agent ends. What it left running and still holds its output gets LINGER seconds to
     finish, and is then stopped: it must not go on in the task's folder either, nor pile up run after run.
+    `name` is for stop_run.
     """
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     with _live_lock:
@@ -209,6 +219,7 @@ def start_and_wait(cmd, cwd, timeout, env, stdin):
                             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, **group)
     with _live_lock:
         _live.add(proc)
+        _named[name] = proc
     try:
         printed = Output(proc.stdout), Output(proc.stderr)
         if stdin is not None:
@@ -246,6 +257,7 @@ def start_and_wait(cmd, cwd, timeout, env, stdin):
     finally:
         with _live_lock:
             _live.discard(proc)
+            _named.pop(name, None)
     return subprocess.CompletedProcess(cmd, proc.returncode, *(stream.text() for stream in printed))
 
 
@@ -286,14 +298,14 @@ def both_ends(first, second, size=2000):
 
 
 def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=None, trace=None, usage=None,
-              env=None, model=None):
+              env=None, model=None, name=None):
     """Start one agent and wait. Returns (ok, reply or error text, session ID or None, run line, limit text).
 
     The limit text is what of a failed run may say that the agent is out of quota (see limits.limit_text).
     The run line says how the run went, for the board: seconds, exit code,
     any "usage" figures, and the trace file. `trace` is where both output
     streams are kept, or None to keep nothing. `env` is the environment the
-    agent gets (default: this process's own).
+    agent gets (default: this process's own). `name` is what stop_run knows the run by.
 
     A command with no {prompt} word gets the prompt on standard input instead,
     which keeps it off the command line, where `ps` shows it to every user.
@@ -305,7 +317,7 @@ def run_agent(cmd, mode, prompt, cwd, board, timeout, session=None, session_re=N
                for part in cmd]
         started, mono = time.time(), time.monotonic()
         try:
-            proc = start_and_wait(cmd, cwd, timeout, env, stdin)
+            proc = start_and_wait(cmd, cwd, timeout, env, stdin, name)
         except subprocess.TimeoutExpired as err:
             write_trace(trace, cmd, cwd, started, mono, err, f"timed out after {timeout}s", stdin)
             return False, f"timed out after {timeout}s", session, run_line(mono, None, "", trace, model), ""

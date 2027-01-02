@@ -3,13 +3,14 @@ import contextlib
 import os
 import sqlite3
 import sys
+import threading
 import time
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from . import approvals, checks
 from .agents import outside_roots, uses_model
-from .board import attempt_number, claim, done, last_session, release, remove_run_logs
+from .board import attempt_number, called_off, claim, done, last_claim, last_session, release, remove_run_logs
 from .config import load_config
 from .db import BLOCKED, CLAIMABLE, COMMIT, DONE, FAILED, FREE, HOOK, LIMITED, RUN, SESSION, board_dir, get, log, now, \
     open_deps_sql, tx
@@ -17,7 +18,7 @@ from .limits import COOLDOWN_MIN, LIMIT_HIT, TRANSIENT, TRANSIENT_HITS, TRANSIEN
 from .paths import is_plain_name
 from .routing import pick_agent, rest_ends, set_down
 from .runner import build_prompt, command_and_session, commit_changes, git_snapshot, reset_stop, run_agent, run_check, \
-    run_hook, stop_all, CHECK_TIMEOUT
+    run_hook, stop_all, stop_run, CHECK_TIMEOUT
 
 # Set in the environment of every agent the dispatcher starts, to the ID of the task it is
 # running. The command line reads it: inside a run, the commands that are a person's call
@@ -25,6 +26,9 @@ from .runner import build_prompt, command_and_session, commit_changes, git_snaps
 RUN_VAR = "MINION_AGENTS_RUN"
 
 CHECK_EVERY = 30  # seconds between two tries of one --until check under `dispatch --loop`, however many loops share the board
+
+
+STOP_EVERY = 2  # seconds between two looks at whether a running task was cancelled
 
 
 def start_folder(task, spec, board):
@@ -60,7 +64,7 @@ class Pass:
 
     `pending` are the task IDs still to schedule (oldest first; a failed task
     goes back to the front), `running` maps each submitted future to its
-    (task ID, agent, token, git snapshot), and `flaky` counts passing errors
+    (task ID, agent, token, git snapshot, event of its claim), and `flaky` counts passing errors
     per agent. start(task, agent) claims a task and submits its run,
     finish(future) records a finished run, and block(task, why) marks a task
     nobody may take blocked. Every board read and write stays on the
@@ -133,6 +137,7 @@ class Pass:
             if fresh is not None and fresh["held"]:
                 self.say(f"{task_id} held: nobody approved it as it is now; read it, then `minion-agents ok {task_id}`")
             return False
+        since = last_claim(conn, task_id)
         self.say(f"{task_id} -> {agent}")
         before = git_snapshot(cwd) if task["commit_changes"] else None
         cmd, session = command_and_session(conn, task, agent, spec)
@@ -140,13 +145,36 @@ class Pass:
             self.say(f"{task_id} resumes {agent} session {session}")
         attempt = attempt_number(conn, task_id)
         trace = self.board / "runs" / task_id / f"{attempt}-{agent}.log"
+        if called_off(conn, task_id, since):  # git may have taken its time
+            self.say(f"{task_id} was cancelled or deleted before {agent} started")
+            return False
         future = self.pool.submit(run_agent, cmd, spec.get("reply", "stdout"),
                                   build_prompt(conn, task, agent, cwd, resuming=bool(session)), cwd, self.board,
                                   limit, session, spec.get("session"), trace, spec.get("usage"),
                                   {**os.environ, RUN_VAR: task_id},
-                                  (task["model"] or spec.get("model")) if uses_model(spec) else None)
-        self.running[future] = (task_id, agent, token, before)
+                                  (task["model"] or spec.get("model")) if uses_model(spec) else None, token)
+        self.running[future] = (task_id, agent, token, before, since)
         return True
+
+    def stop_cancelled(self, over):
+        """Until `over` is set, stop each run whose task was cancelled or deleted. Its future ends soon after,
+        and finish drops it.
+
+        This runs on a thread and a connection of its own: the dispatcher's may be busy for a minute with a
+        check, a hook or a commit, while the agent goes on changing files.
+        """
+        file = self.conn.execute("PRAGMA database_list").fetchone()["file"]
+
+        def watch():
+            while not over.wait(STOP_EVERY):
+                with contextlib.suppress(sqlite3.Error):  # locked, or no open file to be had: look again in a moment
+                    with contextlib.closing(sqlite3.connect(file, timeout=5)) as conn:
+                        for task_id, _, token, _, since in list(self.running.values()):
+                            if called_off(conn, task_id, since):
+                                stop_run(token)
+        thread = threading.Thread(target=watch, daemon=True)
+        thread.start()
+        return thread
 
     def finish(self, future):
         """Record one finished run; return its task ID to try again, or None.
@@ -156,7 +184,7 @@ class Pass:
         retries it, while the other finished runs are still recorded instead
         of being dropped along with it.
         """
-        task_id, agent, token, before = self.running.pop(future)
+        task_id, agent, token, before, since = self.running.pop(future)
         try:
             ok, text, session, line, limit = future.result()
         except Exception as err:  # a bug in the run itself counts as a failed run
@@ -172,6 +200,9 @@ class Pass:
                 problem = remove_run_logs(self.board, task_id)  # the run wrote its trace after the delete
                 self.say(f"{task_id} was deleted while {agent} ran it; the result is dropped"
                          + (f" ({problem})" if problem else ""))
+                return None
+            if called_off(self.conn, task_id, since):  # not a failure: no retry, no rest, no hook
+                self.say(f"{task_id} was cancelled while {agent} ran it")
                 return None
             if ok:
                 if done(self.conn, task_id, agent, text, token):
@@ -195,12 +226,14 @@ class Pass:
             if kind:
                 minutes = TRANSIENT_MIN if kind == TRANSIENT else COOLDOWN_MIN
                 reason = limit_reason(limit)
+                if not release(self.conn, task_id, agent, text, kind=LIMITED, token=token) and called_off(self.conn, task_id, since):
+                    return None  # cancelled a moment ago
                 set_down(self.conn, agent, minutes, reason)
-                release(self.conn, task_id, agent, text, kind=LIMITED, token=token)
                 self.say(f"{task_id} {agent} resting until {clock(now() + minutes * 60)} ({minutes} min): {reason}")
                 self.fire(LIMITED, task_id, agent, reason)
             else:
-                release(self.conn, task_id, agent, text, kind=FAILED, token=token)
+                if not release(self.conn, task_id, agent, text, kind=FAILED, token=token) and called_off(self.conn, task_id, since):
+                    return None
                 self.say(f"{task_id} {agent} failed, rerouting")
                 self.fire(FAILED, task_id, agent, text)
             return task_id
@@ -305,6 +338,7 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
     if not dry_run:  # a check is the person's own command: a dry run only says what would start
         run_pending_checks(conn, say, check_timeout, tried, check_every)
     free = conn.execute(f"SELECT id FROM tasks WHERE {CLAIMABLE} ORDER BY created_at, rowid", {"now": now()}).fetchall()
+    over, watcher = threading.Event(), None
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         try:
             p = Pass(conn, agents, timeout, say, hooks, pool)
@@ -354,6 +388,7 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
                         continue
                     if p.start(task, agent):
                         busy[agent] += 1
+                        watcher = watcher or p.stop_cancelled(over)
                 if not p.running:
                     if wake is None:
                         break  # nothing started and nothing left to wait for
@@ -375,3 +410,7 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
         except BaseException:  # Ctrl+C or SystemExit: the agents are in their own groups, stop them too
             stop_all()
             raise
+        finally:
+            over.set()
+            if watcher:
+                watcher.join()

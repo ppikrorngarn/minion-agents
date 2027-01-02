@@ -22,8 +22,8 @@ from .manage import add_agent, edit_agents, open_tasks, presets, remove_agent
 from .routing import MAX_REST_MIN, agent_row, is_up, set_down, set_up
 from .setup import doctor, init
 from . import paths
-from .view import for_whom, level_of, list_tasks, parse_when, render_compare, render_status, render_task, shown_status, waiting_text, \
-    approved_text, stamp, task_events
+from .view import for_whom, level_of, list_tasks, not_reopened, parse_when, render_compare, render_status, render_task, shown_status, \
+    waiting_text, approved_text, stamp, task_events
 
 PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")  # {LIKE_THIS} in a brief file, filled with --fill
 PERSONS_CALL = ("ok", "reopen", "cancel", "delete", "down", "up", "init", "agent")  # refused inside a dispatched run
@@ -129,6 +129,9 @@ def build_parser():
     sp.add_argument("--token", help=token_help)
     cmd("reopen", "put a blocked, done or cancelled task back to ready", cmd_reopen, task=True)
     sp = cmd("cancel", "take a task off the board: one that is ready, held, blocked, or whose run died", cmd_cancel, task=True)
+    sp.add_argument("--stop", action="store_true",
+                    help="also when an agent is running it: the dispatcher that started it stops it within seconds "
+                         "and does not try again. Files it changed so far stay changed")
     sp.add_argument("--reason", default="")
     sp.add_argument("--by", default=ME)
     sp = cmd("delete", "remove tasks for good, with their events and run logs (no undo); a running task is kept",
@@ -464,12 +467,18 @@ def cmd_release(a, conn):
 
 
 def cmd_reopen(a, conn):
-    need(reopen(conn, a.id), f"{a.id} is not blocked, done or cancelled")
+    need(reopen(conn, a.id), not_reopened(conn, a.id))
 
 
 def cmd_cancel(a, conn):
     need(get(conn, a.id), f"no task {a.id}")
-    need(cancel(conn, a.id, a.by, a.reason), f"{a.id} is running, done or already cancelled")
+    running = shown_status(get(conn, a.id)) == "running"
+    need(cancel(conn, a.id, a.by, a.reason, a.stop),
+         f"{a.id} is running; `minion-agents cancel {a.id} --stop` stops it" if running and not a.stop
+         else f"{a.id} is done or already cancelled")
+    if running:
+        print(f"cancelled {a.id}. If a dispatcher runs it, the agent is stopped within seconds; files it changed so far stay "
+              "changed. If someone took it by hand, nothing is stopped: it is only off the board")
 
 
 def cmd_delete(a, conn):

@@ -236,6 +236,22 @@ class StopTest(Base):
         self.assertEqual(beats.stat().st_size, size)
         self.assertEqual(threading.active_count(), before)
 
+    @unittest.skipIf(os.name == "nt", "Windows stops the group another way")
+    def test_stop_run_stops_what_the_agent_started_too(self):
+        beats = Path(self.tmp.name) / "beats"
+        child = f"import time\nwhile True: open({str(beats)!r}, 'a').write('x'); time.sleep(0.05)"
+        code = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(60)"
+
+        def stop():
+            while not beats.exists():
+                time.sleep(0.02)
+            runner.stop_run("this one")
+        threading.Thread(target=stop, daemon=True).start()
+        runner.start_and_wait([PY, "-c", code], self.tmp.name, 30, None, None, "this one")
+        size = beats.stat().st_size
+        time.sleep(0.5)
+        self.assertEqual(beats.stat().st_size, size)
+
     def test_a_run_whose_output_cannot_be_read_is_stopped(self):
         started, real = [], subprocess.Popen
 
