@@ -277,7 +277,7 @@ available agent in `agents.json` order. Then:
 | Busy error (the model is at capacity, overloaded, HTTP 429) | Rests that agent for 2 minutes and gives the task to the next agent. A task with no one else to go to waits inside the pass and is retried when the rest ends, resuming the agent's session. Three busy errors from one agent in a pass count as a quota error. This does not count against the task |
 | Quota, credits or login error | Rests that agent for 30 minutes and gives the task to the next agent. A task with no one else to go to is left for the next pass; the dispatcher says until when. This does not count against the task |
 | Any other failure | Records the error and tries the next agent |
-| Every agent failed it | Marks the task blocked. `minion-agents reopen <id>` puts it back |
+| Every agent that may take it failed it | Marks the task blocked. `minion-agents reopen <id>` puts it back |
 | An edit task, and no agent has an edit command | Marks the task blocked |
 
 Busy, quota and login errors are looked for in the last 3 lines of each output stream only (1000 characters at most,
@@ -285,6 +285,14 @@ stack traces left out), since what an agent printed before that is its work, whi
 and Linux, a run that was killed is never taken for one.
 
 A task someone claimed by hand while the pass was looking at it is left to its new holder, not marked blocked. If the board file is locked when a run's result is written, the dispatcher says so and carries on with the other runs; that task keeps its claim until it expires and a later pass retries it.
+
+Several loops may share a board, each with an `agents.json` of its own
+(`MINION_AGENTS_AGENTS`). Each loop says on the board which agents it can start, and
+a task is blocked only when no agent of any running loop may still take it. A task for
+an agent of one loop goes to the others when that agent fails it, rests or may not take
+it, unless it is strict. A loop that stops is counted on for 2 more minutes, and a loop
+blocks nothing in its first 2 minutes, so loops can be restarted one by one. A pass
+without `--loop` says nothing, since it may not come back.
 
 `minion-agents agents` shows who is resting and why: the line of the agent's output
 that matched. `minion-agents up NAME` and `minion-agents down NAME` change that by hand.

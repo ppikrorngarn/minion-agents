@@ -507,6 +507,17 @@ class MigrationTest(Base):
         self.addCleanup(conn.close)
         self.assertIn("lease_until", {c["name"] for c in conn.execute("PRAGMA table_info(task_checks)")})
 
+    def test_a_board_made_before_loops_said_who_they_start_gains_the_table(self):
+        path = Path(self.tmp.name) / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA.replace(db.LOOPS_TABLE, ""))
+        old.execute("PRAGMA user_version = 11")
+        old.commit()
+        old.close()
+        conn = db.connect(str(path))
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT count(*) FROM loops").fetchone()[0], 0)
+
     def test_a_board_at_the_last_version_runs_only_a_newly_added_step(self):
         spies = [mock.Mock(wraps=step) for step in db.MIGRATIONS]
         extra = mock.Mock()
