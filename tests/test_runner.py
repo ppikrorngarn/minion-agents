@@ -1,11 +1,14 @@
 """Running one agent: traces, commits, sessions and stopping agents."""
 import contextlib
 import io
+import locale
 import os
 import signal
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -161,11 +164,9 @@ class StopTest(Base):
         def interrupted(proc, *args, **kw):
             started.append(proc)
             raise KeyboardInterrupt
-        with mock.patch.object(runner.subprocess.Popen, "communicate", interrupted):
+        with mock.patch.object(runner.subprocess.Popen, "wait", interrupted):
             with self.assertRaises(KeyboardInterrupt):
                 runner.start_and_wait([PY, "-c", "import time; time.sleep(60)"], None, 60, None, None)
-        self.addCleanup(started[0].stderr.close)
-        self.addCleanup(started[0].stdout.close)
         self.assertIsNotNone(started[0].wait(timeout=10))
 
     def test_output_that_is_not_text_does_not_raise(self):
@@ -211,14 +212,66 @@ class StopTest(Base):
                 runner.start_and_wait([PY, "-c", "import time; time.sleep(30)"], self.tmp.name, 30, None, None)
         self.assertIsNotNone(started[0].poll())  # killed and reaped, not still running
 
-    def test_timed_out_agent_is_reaped_after_the_communicate_fallback(self):
-        proc = mock.Mock()
-        proc.communicate.side_effect = subprocess.TimeoutExpired("cmd", 1)  # both calls time out
+    LEAVES_A_CHILD = ("import subprocess, sys\n"
+                      "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])\n"
+                      "print('the whole reply', flush=True)\n"
+                      "if sys.argv[1:]: import time; time.sleep(60)")
+
+    def test_a_child_that_keeps_the_output_open_does_not_hold_up_the_run(self):
+        with mock.patch.object(runner, "LINGER", 0.5):
+            proc = runner.start_and_wait([PY, "-c", self.LEAVES_A_CHILD], self.tmp.name, 6, None, None)
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "the whole reply"))
+
+    @unittest.skipIf(os.name == "nt", "Windows stops the group another way")
+    def test_what_is_left_running_is_stopped(self):
+        """It would go on in the task's folder, and each one holds two open files of the dispatcher."""
+        beats = Path(self.tmp.name) / "beats"
+        child = f"import time\nwhile True: open({str(beats)!r}, 'a').write('x'); time.sleep(0.05)"
+        code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}]); print('reply')"
+        before = threading.active_count()
+        with mock.patch.object(runner, "LINGER", 1):
+            runner.start_and_wait([PY, "-c", code], self.tmp.name, 30, None, None)
+        size = beats.stat().st_size
+        time.sleep(0.5)
+        self.assertEqual(beats.stat().st_size, size)
+        self.assertEqual(threading.active_count(), before)
+
+    def test_a_run_whose_output_cannot_be_read_is_stopped(self):
+        started, real = [], subprocess.Popen
+
+        def popen(*args, **kw):
+            started.append(real(*args, **kw))
+            return started[0]
+        with mock.patch.object(runner.subprocess, "Popen", popen), \
+                mock.patch.object(runner.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")), \
+                self.assertRaises(RuntimeError):
+            runner.start_and_wait([PY, "-c", "import time; time.sleep(60)"], self.tmp.name, 60, None, None)
+        self.assertIsNotNone(started[0].wait(timeout=10))
+        self.assertNotIn(started[0], runner._live)
+
+    def test_a_timed_out_run_keeps_what_it_printed(self):
+        with self.assertRaises(subprocess.TimeoutExpired) as late:
+            runner.start_and_wait([PY, "-c", self.LEAVES_A_CHILD, "slow"], self.tmp.name, 2, None, None)
+        self.assertEqual(late.exception.output.strip(), "the whole reply")
+
+    def test_a_program_that_never_reads_its_input_still_ends(self):
+        proc = runner.start_and_wait([PY, "-c", "print('done')"], self.tmp.name, 20, None, "word " * 200000)
+        self.assertEqual(proc.stdout.strip(), "done")
+
+    def test_long_input_and_output_arrive_whole(self):
+        text = "wörd\n" * 100000
+        proc = runner.start_and_wait([PY, "-c", "import sys; d = sys.stdin.read(); sys.stderr.write(d); print(d, end='')"],
+                                     self.tmp.name, 60, {**os.environ, "PYTHONIOENCODING": locale.getpreferredencoding(False)}, text)
+        self.assertEqual((len(proc.stdout), len(proc.stderr)), (len(text), len(text)))
+
+    def test_timed_out_agent_is_reaped(self):
+        proc = mock.Mock(stdout=io.BytesIO(), stderr=io.BytesIO())
+        proc.wait.side_effect = subprocess.TimeoutExpired("cmd", 1)  # both waits time out
         with mock.patch.object(runner.subprocess, "Popen", return_value=proc), \
                 mock.patch.object(runner, "stop_group"):
             with self.assertRaises(subprocess.TimeoutExpired):
                 runner.start_and_wait(["agent"], self.tmp.name, 1, None, None)
-        proc.wait.assert_called()  # the killed agent is reaped even when the pipes stayed open
+        self.assertEqual(proc.wait.call_count, 2)  # once for the run, once to reap the killed agent
 
     def test_sigterm_handler_exits_zero(self):
         handlers = {}
