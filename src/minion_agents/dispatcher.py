@@ -372,7 +372,7 @@ def dispatch(conn, agents=None, timeout=600, dry_run=False, say=say_now, jobs=1,
                     agent, why = pick_agent(conn, task, agents, busy)
                     if agent and (task["edit"] or task["commit_changes"]) and outside_roots(task["cwd"] or str(p.board), roots):
                         agent, why = None, "blocked: " + outside_roots(task["cwd"] or str(p.board), roots)
-                    if why and why.startswith("blocked") and may_come(conn, task, agents, loop):
+                    if why and why.startswith("blocked") and may_come(conn, task, loop):
                         p.pending.remove(task_id)
                         if dry_run:
                             say(f"{task_id} is left for another loop")
