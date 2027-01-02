@@ -677,7 +677,11 @@ instead of starting fresh when:
 
 - the task goes back to the same agent, for example after a failure; or
 - the task was added with `--follow ID`, which also takes the earlier
-  task's agent and folder unless you give `--to` or `--cwd`:
+  task's agent and folder unless you give `--to` or `--cwd`. If that task is
+  for anyone and has not run yet, add `--after ID` too: the follow-up then
+  waits, and goes first to the agent the dispatcher ran that task with.
+  Another agent gets it when that one rests, has failed it or is gone from
+  agents.json:
 
 ```bash
 minion-agents add "Now add tests for it" --follow t_0e8ea7858s --edit

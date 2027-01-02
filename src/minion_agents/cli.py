@@ -19,7 +19,7 @@ from .db import connect, get
 from .dispatcher import CHECK_EVERY, RUN_VAR, dispatch
 from .limits import COOLDOWN_MIN, MAX_RUN_SECONDS, MAX_SECONDS
 from .manage import add_agent, edit_agents, open_tasks, presets, remove_agent
-from .routing import MAX_REST_MIN, agent_row, is_up, set_down, set_up
+from .routing import MAX_REST_MIN, agent_row, command_for, is_up, set_down, set_up
 from .setup import doctor, init
 from . import paths
 from .view import for_whom, level_of, list_tasks, not_reopened, parse_when, render_compare, render_status, render_task, shown_status, \
@@ -442,7 +442,15 @@ def cmd_claim(a, conn):
 
 
 def cmd_next(a, conn):
-    got = claim_next(conn, a.agent, a.ttl)
+    try:
+        agents = load_config().agents
+    except (ConfigError, OSError):
+        agents = None  # no agents.json, or one that cannot be read: every name counts
+
+    def could(name, task):
+        return agents is None or name in agents and bool(command_for(agents[name], task)) \
+            and bool(task["cwd"] or not agents[name].get("needs_cwd"))
+    got = claim_next(conn, a.agent, a.ttl, could)
     need(got, f"no free task for {a.agent}")
     task = get(conn, got[0])
     need(task, f"{got[0]} was deleted right after you claimed it; run next again")

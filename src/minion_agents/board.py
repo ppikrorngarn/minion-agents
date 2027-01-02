@@ -9,7 +9,7 @@ import sqlite3
 from . import approvals, checks, paths
 from .agents import outside_roots, uses_model
 from .db import APPROVED, BEAT, CANCELLED, CLAIMABLE, CLAIMED, CREATED, DONE, FAILED, FAILED_BEFORE_REOPEN, FAN_OUT, HELD, \
-    LIMITED, NOTE, RELEASED, REOPENED, SESSION, board_dir, get, log, now, tx, waiting_sql
+    LIMITED, NOTE, RELEASED, REOPENED, RUN, SESSION, board_dir, get, log, now, tx, waiting_sql
 from .limits import MAX_SECONDS
 
 ME = os.environ.get("MINION_AGENTS_AGENT", "human")
@@ -122,6 +122,26 @@ def follow_agent(conn, follows, earlier):
     return last_session(conn, follows)[0] or earlier["claimed_by"] or earlier["assignee"]
 
 
+def meant_for(conn, task):
+    """The agent a task is for first, or None for anyone.
+
+    A follow-up added before the earlier task ran, when that one was for anyone, names no agent: nobody knew
+    yet who would run it. Once it is done, the follow-up is for the agent the dispatcher ran it with, which has the
+    session, unless that agent rests or has failed the follow-up (a strict one waits for it). The task itself is not changed, since its
+    approval covers what it says.
+    """
+    if task["assignee"] or not task["follows"]:
+        return task["assignee"]
+    row = conn.execute(
+        "SELECT claimed_by FROM tasks t WHERE id = :earlier AND status = 'done' "
+        "AND EXISTS (SELECT 1 FROM events WHERE task_id = t.id AND agent = t.claimed_by AND kind = :run) "
+        "AND (:strict OR NOT EXISTS (SELECT 1 FROM events WHERE task_id = :id AND agent = t.claimed_by AND kind = :failed) "
+        "AND NOT EXISTS (SELECT 1 FROM agents WHERE name = t.claimed_by AND down_until > :now))",
+        {"earlier": task["follows"], "id": task["id"], "run": RUN, "failed": FAILED, "now": now(),
+         "strict": task["strict"]}).fetchone()
+    return row["claimed_by"] if row else None
+
+
 def follow_model(earlier, to):
     """The model a follow-up keeps: the earlier task's, when it goes to the agent that model was named for."""
     return earlier["model"] if to == earlier["assignee"] else None
@@ -216,14 +236,21 @@ def claim(conn, task_id, agent, ttl=900, steal=False, task=None):
     return token if won else None
 
 
-def claim_next(conn, agent, ttl=900):
-    """Claim the oldest free task for this agent or anyone. Returns (id, token) or None."""
+def claim_next(conn, agent, ttl=900, could=None):
+    """Claim the oldest free task for this agent or anyone. Returns (id, token) or None.
+
+    A follow-up is left to the agent that ran the earlier task, unless could(agent, task) says that
+    it could not.
+    """
     rows = conn.execute(
-        f"SELECT id FROM tasks WHERE {CLAIMABLE} AND (assignee IS NULL OR assignee = :agent) "
+        f"SELECT * FROM tasks WHERE {CLAIMABLE} AND (assignee IS NULL OR assignee = :agent) "
         "ORDER BY created_at, rowid",
         {"now": now(), "agent": agent},
     ).fetchall()
     for row in rows:
+        first = meant_for(conn, row)
+        if first not in (None, agent) and (could is None or could(first, row)):
+            continue
         token = claim(conn, row["id"], agent, ttl)
         if token:
             return row["id"], token
