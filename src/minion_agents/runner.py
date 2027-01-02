@@ -1,5 +1,7 @@
 """Running one agent on one task: the prompt, the session, the process, the commit."""
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -145,6 +147,48 @@ def stop_all():
             pass  # one agent we cannot kill must not leave the others alive
 
 
+LINGER = 5  # seconds to wait for the end of the output once the program itself has ended
+
+
+class Output:
+    """One output stream of a program, read on a thread of its own as it comes.
+
+    A stream ends when every process that holds it is gone. A program may leave one running that inherited its
+    output, so the end of the program is what counts, and whoever reads the stream must be able to stop waiting.
+    """
+
+    def __init__(self, stream):
+        self.stream, self.parts, self.wanted = stream, [], True
+        self.thread = threading.Thread(target=self.read, daemon=True)
+        self.thread.start()
+
+    def read(self):
+        with self.stream:
+            while True:
+                part = self.stream.read1(65536)
+                if not part or not self.wanted:
+                    return
+                self.parts.append(part)
+
+    def ended(self, until):
+        """Wait for the end of the stream, no longer than `until` on the monotonic clock. Returns whether it came."""
+        self.thread.join(max(0, until - time.monotonic()))
+        return not self.thread.is_alive()
+
+    def text(self):
+        """What was printed so far. Nothing is kept here after that, and nothing more is read."""
+        self.wanted = False
+        parts, self.parts = self.parts, []
+        return io.TextIOWrapper(io.BytesIO(b"".join(parts)), errors="replace").read()
+
+
+def feed(stream, text):
+    """Write a program's standard input, on a thread of its own: it may never read it, or end before it has."""
+    with contextlib.suppress(OSError):
+        with io.TextIOWrapper(stream, errors="replace") as out:
+            out.write(text)
+
+
 def start_and_wait(cmd, cwd, timeout, env, stdin):
     """Start one agent in its own process group and wait for it. Returns a CompletedProcess.
 
@@ -154,16 +198,21 @@ def start_and_wait(cmd, cwd, timeout, env, stdin):
     that is interrupted (Ctrl+C, SIGTERM): the group never hears of it, so it is
     stopped here. Raises TimeoutExpired (holding what was printed) or OSError.
     Output that is not valid text is kept, with a mark for each byte that is not.
+    The run is over when the agent ends. What it left running and still holds its output gets LINGER seconds to
+    finish, and is then stopped: it must not go on in the task's folder either, nor pile up run after run.
     """
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     with _live_lock:
         if _stopping:
             raise OSError("dispatcher is stopping")
-    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", env=env,
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, **group)
     with _live_lock:
         _live.add(proc)
     try:
+        printed = Output(proc.stdout), Output(proc.stderr)
+        if stdin is not None:
+            threading.Thread(target=feed, args=(proc.stdin, stdin), daemon=True).start()
         with _live_lock:
             stopping = _stopping
         if stopping:  # stop_all ran between Popen and registration: kill it at once, do not let it run
@@ -173,17 +222,23 @@ def start_and_wait(cmd, cwd, timeout, env, stdin):
             except subprocess.TimeoutExpired:
                 pass
             raise OSError("dispatcher is stopping")
-        stdout, stderr = proc.communicate(input=stdin, timeout=timeout)
+        proc.wait(timeout=timeout)
+        until = time.monotonic() + LINGER
+        if not all([stream.ended(until) for stream in printed]):
+            stop_group(proc)
+            until = time.monotonic() + 1
+            for stream in printed:
+                stream.ended(until)
     except subprocess.TimeoutExpired as err:
         stop_group(proc)
         try:
-            err.output, err.stderr = proc.communicate(timeout=5)  # keep what it printed before time ran out
-        except subprocess.TimeoutExpired:
-            err.output, err.stderr = "", ""  # a grandchild that escaped the group still holds the pipes
-        try:
-            proc.wait(timeout=5)  # reap the killed agent even when the pipes stayed open
+            proc.wait(timeout=5)  # reap the killed agent
         except subprocess.TimeoutExpired:
             pass
+        until = time.monotonic() + LINGER
+        for stream in printed:
+            stream.ended(until)
+        err.output, err.stderr = (stream.text() for stream in printed)  # what it printed before time ran out
         raise
     except BaseException:
         stop_group(proc)
@@ -191,7 +246,7 @@ def start_and_wait(cmd, cwd, timeout, env, stdin):
     finally:
         with _live_lock:
             _live.discard(proc)
-    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    return subprocess.CompletedProcess(cmd, proc.returncode, *(stream.text() for stream in printed))
 
 
 def read_reply(mode, proc, out, session_re=None):
