@@ -23,6 +23,11 @@ jobs:
           version: "0.11.25"
       - run: uvx ruff@0.17.6 check --select F,B src tests
   unittest:
+    # One Mac job at a time in the whole repository, as GitHub is often short of Macs; the others wait their turn.
+    # Every other job has a group of its own, so it waits for nothing.
+    concurrency:
+      group: ${{ startsWith(matrix.os, 'macos') && 'mac' || format('{0}-{1}-{2}', github.workflow, github.run_id, strategy.job-index) }}
+      queue: max  # without it only one job may wait, and the next one cancels it
     strategy:
       fail-fast: false
       matrix:
