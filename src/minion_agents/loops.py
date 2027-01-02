@@ -8,7 +8,7 @@ from .agents import outside_roots
 from .board import failed_agents, meant_for
 from .db import board_dir, now, tx
 from .limits import MAX_ATTEMPTS
-from .routing import command_for, is_up
+from .routing import command_for
 
 GRACE = 120  # seconds a loop is believed after it last said what it starts, and that a new loop waits before it blocks a task
 SAY_EVERY = 30  # seconds between two times a loop says so
@@ -89,6 +89,8 @@ def announced(conn, loop=None):
 
 def may_take(conn, task, name, spec):
     """Whether an agent of another loop may still run this task, now or after a rest. The same rules as in routing."""
+    if task["assignee"] not in (None, name):
+        return False
     if task["strict"]:
         if name != meant_for(conn, task) or task["attempts"] >= MAX_ATTEMPTS:
             return False
@@ -104,27 +106,19 @@ def may_take(conn, task, name, spec):
 
 
 def left_to_its_agent(conn, task, agents, loop=None):
-    """Whether a task is for an agent this dispatcher does not start, and that one may still come for it."""
+    """Whether a task is for an agent this dispatcher does not start. One that names its agent stays with the
+    dispatchers that start that agent, also when it fails or rests: whoever named it may have had a reason."""
     first = meant_for(conn, task)
     if not first or first in agents:
         return False
-    theirs = [may_take(conn, task, name, spec) for name, spec in announced(conn, loop) if name == first]
-    if not task["assignee"]:  # a follow-up, for anyone if that agent is gone
-        return any(theirs)
-    if task["strict"]:
+    if task["assignee"]:
         return True
-    if first in failed_agents(conn, task["id"]) or (theirs and not any(theirs)):
-        return False
-    return is_up(conn, first)
+    # a follow-up, for anyone if that agent is gone
+    return any(name == first and may_take(conn, task, name, spec) for name, spec in announced(conn, loop))
 
 
-def may_come(conn, task, agents, loop=None):
-    """Whether somebody else may still take a task that none of `agents` may: then it is not blocked."""
+def may_come(conn, task, loop=None):
+    """Whether another loop may still take a task that no agent of this dispatcher may: then it is not blocked."""
     if loop and not loop.settled():
         return True
-    others = announced(conn, loop)
-    if any(may_take(conn, task, name, spec) for name, spec in others):
-        return True
-    first = task["assignee"]  # its dispatcher may be one that says nothing here
-    return bool(first) and first not in agents and first not in failed_agents(conn, task["id"]) \
-        and first not in [name for name, _ in others]
+    return any(may_take(conn, task, name, spec) for name, spec in announced(conn, loop))

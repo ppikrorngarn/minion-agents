@@ -410,13 +410,23 @@ class LoopsTest(Base):
 
     def test_a_failed_task_goes_on_to_the_other_loop_and_is_blocked_when_all_failed(self):
         self.loop("two", {"beta": BROKEN})
-        for to in (None, "alpha"):  # for anyone, and for an agent of the first loop
-            t = board.add(self.conn, "x", to=to)
-            self.loop("one", {"alpha": BROKEN})
-            self.assertEqual(self.status(t), "ready")
-            self.loop("two", {"beta": BROKEN})
-            self.assertEqual(self.status(t), "blocked")
-            self.assertEqual([a for a, kind in self.kinds(t) if kind == "failed"], ["alpha", "beta"])
+        t = board.add(self.conn, "x")
+        self.loop("one", {"alpha": BROKEN})
+        self.assertEqual(self.status(t), "ready")
+        self.loop("two", {"beta": BROKEN})
+        self.assertEqual(self.status(t), "blocked")
+        self.assertEqual([a for a, kind in self.kinds(t) if kind == "failed"], ["alpha", "beta"])
+
+    def test_a_task_that_names_its_agent_never_goes_to_another_loop(self):
+        self.loop("two", {"beta": self.edit})
+        failed = board.add(self.conn, "x", to="alpha")
+        unable = self.add_edit(to="alpha")
+        self.loop("one", {"alpha": BROKEN}, settled=False)  # failed it, and blocks nothing yet
+        self.loop("two", {"beta": self.edit})
+        self.assertEqual((self.status(failed), self.status(unable)), ("ready", "ready"))
+        self.loop("one", {"alpha": BROKEN})
+        self.assertEqual((self.status(failed), self.status(unable)), ("blocked", "blocked"))
+        self.assertNotIn("beta", [a for t in (failed, unable) for a, _ in self.kinds(t)])
 
     def test_a_task_for_an_agent_of_another_loop_waits_for_it(self):
         t = board.add(self.conn, "x", to="alpha")
@@ -425,16 +435,7 @@ class LoopsTest(Base):
         routing.set_down(self.conn, "alpha", 30)
         strict = board.add(self.conn, "y", to="alpha", strict=True)
         self.loop("two", {"beta": OK})
-        self.assertEqual((self.status(t), self.status(strict)), ("done", "ready"))
-
-    def test_a_task_its_own_agent_may_not_take_goes_to_the_other_loop(self):
-        self.loop("one", {"alpha": OK})
-        self.loop("two", {"beta": self.edit})
-        t = self.add_edit(to="alpha")
-        self.loop("one", {"alpha": OK})
-        self.assertEqual(self.status(t), "ready")
-        self.loop("two", {"beta": self.edit})
-        self.assertEqual(self.holder(t), "beta")
+        self.assertEqual((self.status(t), self.status(strict)), ("ready", "ready"))
 
     def test_two_loops_may_have_an_agent_of_one_name(self):
         for strict in (False, True):

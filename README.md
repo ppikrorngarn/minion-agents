@@ -288,9 +288,9 @@ A task someone claimed by hand while the pass was looking at it is left to its n
 
 Several loops may share a board, each with an `agents.json` of its own
 (`MINION_AGENTS_AGENTS`). Each loop says on the board which agents it can start, and
-a task is blocked only when no agent of any running loop may still take it. A task for
-an agent of one loop goes to the others when that agent fails it, rests or may not take
-it, unless it is strict. A loop that stops is counted on for 2 more minutes, and a loop
+a task for anyone is blocked only when no agent of any running loop may still take it.
+A task for a named agent stays with the loops that have that agent in their
+`agents.json`, also when it fails or rests. A loop that stops is counted on for 2 more minutes, and a loop
 blocks nothing in its first 2 minutes, so loops can be restarted one by one. A pass
 without `--loop` says nothing, since it may not come back.
 
